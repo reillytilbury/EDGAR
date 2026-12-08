@@ -390,6 +390,7 @@ class ScoringConfig(_LaxModel):
     Attributes:
         param_penalty_weight: A weighting factor for the parameter complexity penalty
             added to the loss function. Higher values penalize more complex models.
+        loss_kwargs: Keyword arguments passed to the project's loss function(s).
         timeout_s: The maximum time in seconds allowed for scoring a single program.
             If exceeded, the program is considered to have infinite loss.
         banned_strings: A list of substrings that must not appear in the JAX-translated model.
@@ -404,6 +405,7 @@ class ScoringConfig(_LaxModel):
     model_config = ConfigDict(extra="ignore", validate_assignment=True)
 
     param_penalty_weight: float
+    loss_kwargs: dict
     timeout_s: float
     banned_strings: list[str]
     n_param_ests: int

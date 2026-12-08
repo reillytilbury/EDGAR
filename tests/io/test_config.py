@@ -80,6 +80,7 @@ available_backends.append("cpu")
 def test_scoring_jax_backend_accepts_available_backends(backend):
     base = dict(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -92,6 +93,7 @@ def test_scoring_jax_device_rejects_unknown_platform():
     with pytest.raises(ValidationError):
         ScoringConfig(
             param_penalty_weight=0.0,
+            loss_kwargs={},
             timeout_s=1.0,
             banned_strings=[],
             n_param_ests=1,
@@ -103,6 +105,7 @@ def test_scoring_jax_device_rejects_unknown_platform():
 def test_scoring_jax_device_accepts_default_none():
     base = dict(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -115,6 +118,7 @@ def test_scoring_jax_device_accepts_default_none():
 def test_scoring_max_workers_must_be_positive(workers):
     base = dict(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -127,6 +131,7 @@ def test_scoring_max_workers_must_be_positive(workers):
 def test_scoring_max_workers_defaults_to_automatic():
     base = dict(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -138,6 +143,7 @@ def test_scoring_max_workers_defaults_to_automatic():
 def test_scoring_optimizer_config_tracks_selected_optimizer():
     base = dict(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -165,6 +171,7 @@ def test_scoring_optimizer_config_requires_selected_config(optimizer, missing_fi
     with pytest.raises(ValidationError, match=missing_field):
         ScoringConfig(
             param_penalty_weight=0.0,
+            loss_kwargs={},
             timeout_s=1.0,
             banned_strings=[],
             n_param_ests=1,
@@ -175,6 +182,7 @@ def test_scoring_optimizer_config_requires_selected_config(optimizer, missing_fi
 def test_scoring_optimizer_assignment_revalidates_selected_config():
     config = ScoringConfig(
         param_penalty_weight=0.0,
+        loss_kwargs={},
         timeout_s=1.0,
         banned_strings=[],
         n_param_ests=1,
@@ -191,6 +199,7 @@ def test_scoring_warns_when_both_optimizer_configs_are_set():
     ):
         ScoringConfig(
             param_penalty_weight=0.0,
+            loss_kwargs={},
             timeout_s=1.0,
             banned_strings=[],
             n_param_ests=1,
@@ -204,6 +213,7 @@ def test_scoring_warns_when_both_optimizer_configs_are_set():
     ):
         ScoringConfig(
             param_penalty_weight=0.0,
+            loss_kwargs={},
             timeout_s=1.0,
             banned_strings=[],
             n_param_ests=1,
@@ -256,6 +266,7 @@ def test_load_perfect_config():
     ]
     assert config.scoring.n_param_ests == 1
     assert config.scoring.param_penalty_weight == 0.01
+    assert config.scoring.loss_kwargs == {"perfect_config_value": True}
     assert config.scoring.timeout_s == 120.0
     assert config.scoring.jax_backend is None  # default
     assert config.scoring.banned_strings == ["config"]

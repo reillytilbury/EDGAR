@@ -225,6 +225,7 @@ edgar run projects/orientation_tuning/config.yaml \
 | `llms`           | `max_lines`                      | Max lines allowed in a parameter estimator response                                                                                                             |
 | `llms`           | `retry.*`                        | HTTP retry policy — best edited in the project's YAML, not on the CLI                                                                                           |
 | `scoring`        | `param_penalty_weight`           | Complexity penalty: `final_loss += weight * n_params`                                                                                                           |
+| `scoring`        | `loss_kwargs`                    | Optional mapping of keyword arguments bound to the project's `loss_fn` (or both `loss_fn_train` and `loss_fn_test`) |
 | `scoring`        | `timeout_s`                      | Wall-clock kill for each scoring subprocess                                                                                                                     |
 | `scoring`        | `gradient_descent.max_iter`      | Max optimizer steps when fitting parameters                                                                                                                     |
 | `scoring`        | `gradient_descent.learning_rate` | Adam LR for parameter fitting                                                                                                                                   |
@@ -320,5 +321,4 @@ run Mode 3 → Mode 2 → Mode 1.
 | `RuntimeError: asyncio.run() cannot be called from a running event loop` | You called the CLI from a Jupyter cell                            | Run from a terminal, or use the notebook-mode walkthrough                           |
 | `ValueError: topology length (...) must equal n_islands (...)`           | `topology` and `n_islands` out of sync after override             | Pass both or neither                                                                |
 | Output goes to wrong dir                                                 | Forgot `--io.save_path` override                                  | Defaults to `program_databases/`; for tests use Mode 2 (lands in `./test_output/`)  |
-
 

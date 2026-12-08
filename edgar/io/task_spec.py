@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
+from functools import partial
 from typing import Callable
 from pydantic import BaseModel
 
@@ -338,6 +339,12 @@ class TaskSpec:
             raise ValueError(f"{data_loader_path} must define callable load_data()")
 
         loss_fn = _load_loss_fn(data_loader_path)
+        loss_kwargs = config.scoring.loss_kwargs
+        if loss_kwargs:
+            if isinstance(loss_fn, tuple):
+                loss_fn = tuple(partial(fn, **loss_kwargs) for fn in loss_fn)
+            else:
+                loss_fn = partial(loss_fn, **loss_kwargs)
 
         apply_model_fn = (
             load_function_from_source(data_loader_path.read_text(), "apply_model")

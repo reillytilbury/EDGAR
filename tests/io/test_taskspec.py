@@ -72,6 +72,7 @@ def test_fromconfig():
     assert taskspec.scoring == {
         "n_param_ests": 1,
         "param_penalty_weight": 0.01,
+        "loss_kwargs": {},
         "timeout_s": 120.0,
         "banned_strings": [],
         "optimizer": "adam",
@@ -493,6 +494,47 @@ def loss_fn(*args, **kwargs):
     taskspec = TaskSpec.from_config(config)
     assert callable(taskspec.loss_fn)
     assert taskspec.loss_fn() == 0.0
+
+
+def test_taskspec_binds_configured_loss_kwargs(tmp_path):
+    project_dir = tmp_path / "configured_loss_task"
+    data_loader_code = """
+def load_data(*args, **kwargs):
+    return ({}, {}), {}, {}
+def loss_fn(output, data, weight=1.0):
+    return output * weight
+"""
+    _create_minimal_project(project_dir, data_loader_code)
+    config_path = project_dir / "config.yaml"
+    config_path.write_text(
+        config_path.read_text().replace(
+            "  timeout_s: 120.0", "  timeout_s: 120.0\n  loss_kwargs:\n    weight: 3.0"
+        )
+    )
+    taskspec = TaskSpec.from_config(Config.from_yaml(config_path))
+    assert taskspec.loss_fn(2.0, {}) == 6.0
+
+
+def test_taskspec_binds_loss_kwargs_to_both_train_and_test(tmp_path):
+    project_dir = tmp_path / "configured_separate_loss_task"
+    data_loader_code = """
+def load_data(*args, **kwargs):
+    return ({}, {}), {}, {}
+def loss_fn_train(weight=1.0):
+    return weight
+def loss_fn_test(weight=1.0):
+    return weight * 2
+"""
+    _create_minimal_project(project_dir, data_loader_code)
+    config_path = project_dir / "config.yaml"
+    config_path.write_text(
+        config_path.read_text().replace(
+            "  timeout_s: 120.0", "  timeout_s: 120.0\n  loss_kwargs:\n    weight: 3.0"
+        )
+    )
+    train, test = TaskSpec.from_config(Config.from_yaml(config_path)).loss_fn
+    assert train() == 3.0
+    assert test() == 6.0
 
 
 def test_taskspec_with_separate_train_test_loss_fns(tmp_path):

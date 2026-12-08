@@ -92,6 +92,8 @@ scoring:
   n_param_ests: 1
   # Complexity penalty on parameterized programs.
   param_penalty_weight: 0.01
+  # Optional keyword arguments bound to project loss_fn (or loss_fn_train/test).
+  loss_kwargs: {}
 
   # Total wall-clock timeout (seconds) for a single program scoring run.
   timeout_s: 120.0

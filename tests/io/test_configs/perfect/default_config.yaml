@@ -38,6 +38,7 @@ llms:
 scoring:
   n_param_ests: 2
   param_penalty_weight: 0.1
+  loss_kwargs: {}
   timeout_s: 100.0
   banned_strings: ['default']
 

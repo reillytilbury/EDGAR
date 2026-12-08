@@ -34,6 +34,7 @@ llms:
 scoring:
   n_param_ests: 1
   param_penalty_weight: 0.01
+  loss_kwargs: {perfect_config_value: true}
   timeout_s: 120.0
   banned_strings: ['config']
 
