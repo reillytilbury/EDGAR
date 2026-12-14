@@ -436,6 +436,9 @@ def test_muse_defaults_resume_and_seed_snapshot(tmp_path):
     options = settings(SimpleNamespace(provider="muse", seed_ideas=source, starts=10, rank_bias=3))
     assert options["model"] == "muse-ember-1.1"
     assert options["fitter"] == "symbfitrs" and options["fit_budget_ms"] == 5
+    assert settings(SimpleNamespace(provider="muse"))["starts"] == 10
+    assert settings(SimpleNamespace(fitter="symbfitrs"))["starts"] == 10
+    assert settings(SimpleNamespace(provider="muse", fitter="lm-bounded"))["starts"] == 5
     assert options["seed_ideas"][0]["node"] == "seed-P1"
     source.unlink()
     assert settings(SimpleNamespace(), options) == options

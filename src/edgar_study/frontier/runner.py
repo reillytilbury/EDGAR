@@ -38,6 +38,7 @@ from edgar_study.upstream import MSE_SCALE, PENALTY, import_upstream
 
 MODEL = "hy4-flash-free"
 MUSE_MODEL = "muse-ember-1.1"
+SYMBFITRS_STARTS = 10
 log = logging.getLogger(__name__)
 
 
@@ -548,7 +549,10 @@ def settings(args, saved=None):
     previous = saved or {}
     provider = getattr(args, "provider", previous.get("provider", "go"))
     muse = provider == "muse"
-    defaults = asdict(Search(fitter="symbfitrs" if muse else "lm-bounded"))
+    fitter = getattr(
+        args, "fitter", previous.get("fitter", "symbfitrs" if provider == "muse" else "lm-bounded")
+    )
+    defaults = asdict(Search(fitter=fitter, starts=SYMBFITRS_STARTS if fitter == "symbfitrs" else STARTS))
     options = {key: getattr(args, key, previous.get(key, value)) for key, value in defaults.items()}
     if hasattr(args, "fit_budget_ms") and options["fitter"] != "symbfitrs":
         raise SystemExit("--fit-budget-ms requires symbfitrs.")

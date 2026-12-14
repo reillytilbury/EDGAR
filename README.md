@@ -33,7 +33,7 @@ uv run edgar rescore --run results/runs/<run-id> --dataset $DATA
 ## Frontier search
 
 `frontier` defaults to Go (HY4 Flash Free, bounded LM). `--provider muse` selects
-Muse Ember 1.1 and symbfitrs (5 ms per neuron per start). Set `MUSE_API_KEY_FILE`,
+Muse Ember 1.1 and symbfitrs (10 starts, 5 ms per neuron per start). Set `MUSE_API_KEY_FILE`,
 `MUSE_API_KEY` or `MUSE_DOTENV` for Muse. Both providers accept `--fitter adam`,
 `--fitter symbfitrs` or `--fitter lm-bounded`.
 

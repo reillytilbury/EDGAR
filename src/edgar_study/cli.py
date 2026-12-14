@@ -241,7 +241,7 @@ def main():
     frontier.add_argument(
         "--starts",
         type=int,
-        help="Starts per fit (5): own, seeded jitters, and a warm start from the parent.",
+        help="Starts per fit (5; 10 for symbfitrs): own, seeded jitters, and a warm start from the parent.",
     )
     frontier.add_argument(
         "--patience",
