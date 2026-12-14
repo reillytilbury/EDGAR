@@ -309,6 +309,7 @@ def main():
     viewer = commands.add_parser("frontier-view", help="Serve a live frontier graph and batch replay.")
     viewer.add_argument("--run", type=Path, required=True, help="Run directory or wave.json.")
     viewer.add_argument("--port", type=int, default=8765)
+    viewer.add_argument("--charts", type=Path, help="Use a separately generated neuron grid (charts.json).")
     viewer.set_defaults(func=lambda args: _load("frontier.viewer", "serve")(args))
 
     rescore = commands.add_parser(

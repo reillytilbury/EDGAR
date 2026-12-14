@@ -26,6 +26,24 @@ def test_gaussian_reference_is_distinct_from_fitted_points():
         assert colors["double Gaussian"] not in {colors["2 fitted equations"], colors["EDGAR paper model"]}
 
 
+def test_grid_scores_follow_the_live_equation_not_the_saved_refit_or_row_order():
+    from edgar_study.frontier.viewer import render_charts
+
+    grid = _chart_grid()
+    row = grid["rows"][0]
+    grid["rows"] = [
+        dict(row, name="old equation", equation="theta", mse=2.7),
+        dict(row, name="double Gaussian", equation="baseline", mse=2.8591),
+        dict(row, name="2.50 · 2p · 2.7700", equation="b + a*cos(theta)", mse=2.77),
+    ]
+    page = render_charts(_chart_wave(), grid)
+    assert "old equation" not in page
+    assert "P1 · MSE 2.8000" in page and "Curve refit 2.7700" in page
+    assert "double Gaussian · MSE 2.8600" in page and "Curve refit 2.8591" in page
+    assert "P2 · MSE 2.5000" in page and "No saved curves" in page
+    assert page.index("P1 · MSE") < page.index("P2 · MSE") < page.index("double Gaussian · MSE")
+
+
 def test_replay_exposes_the_best_scored_fit_for_the_current_batch_only():
     wave = _chart_wave()
     wave["graph"] = [{"node": "idea-1", "text": "Kernel", "routes": []}]
@@ -299,6 +317,7 @@ def _chart_grid():
         "rows": [
             {
                 "name": "a row",
+                "equation": "b + a*cos(theta)",
                 "mse": 2.5,
                 "color": "#c2413b",
                 "curves": [[1, 2, 1] for _ in range(5)],
@@ -315,7 +334,7 @@ def test_the_charts_tab_shows_the_pareto_scatter_first_and_then_the_neuron_grid(
 
     page = render_charts(_chart_wave(), _chart_grid())
     assert page.index("perfect at the top") < page.index("Neuron grid")
-    assert "a row" in page and "Neuron 22" in page
+    assert "P1 · MSE 2.8000" in page and "Neuron 22" in page
     assert "double Gaussian 2.8600" in page and "EDGAR paper model 2.8381" in page
     assert 'href="/charts"' in page and 'href="/"' in page
     assert "<script src=" not in page and "fetch(" not in page

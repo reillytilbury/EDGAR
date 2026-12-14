@@ -93,7 +93,8 @@ background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1
 .browser .inspector{position:sticky;top:8px;flex:1 1 290px;max-height:80dvh}
 @media(max-width:900px){.browser .inspector{order:-1;flex-basis:100%;max-height:40dvh}}
 input[type=search]{font:inherit;max-width:100%;padding:6px;background:var(--panel);color:var(--fg);border:1px solid var(--line)}
-.fit{padding:6px;margin:6px 0;border-radius:4px}.fit.dim{opacity:.3}
+.fit{padding:8px;margin:6px 0;border-radius:4px;border-top:1px solid var(--grid)}.fit.dim{opacity:.3}
+.fit small{margin-left:12px}.fit strong{font-variant-numeric:tabular-nums}
 .fit canvas{display:block;width:100%;height:125px}.neurons{display:flex;color:var(--muted)}
 .neurons span{flex:1;text-align:center}#formula{overflow-wrap:anywhere;min-width:0;flex:1}
 .equation{display:block;max-width:100%;overflow:auto;color:var(--code);padding:8px 0}
@@ -994,7 +995,9 @@ function update() {
       typeset(formula,paper);
       formula.append('d₁ = wrap(θ − m), d₂ = wrap(θ − m − π − δ). Each width sᵢ uses its left value for dᵢ < 0 and its right value otherwise.');
     } else typeset(formula,item?.equation || selected);
-    if (!item) formula.append(' · No saved neuron curves');
+    const score = item?.label || dots.get(selected)?.getAttribute('aria-label');
+    if (score) formula.prepend(score);
+    if (!item?.curves) formula.append(' · No saved neuron curves');
   } else formula.textContent = 'Select a frontier point or a row to compare fits.';
   document.querySelector('#clear').hidden = !selected;
   if (expand) {
@@ -1017,6 +1020,7 @@ function element(tag, attrs, text) {
 function scatter() {
   svg.replaceChildren();
   dots.clear();
+  const labels = [];
   const width = svg.clientWidth, right = width - 20;
   const [bottom, top] = range;
   const max = Math.ceil(Math.max(1, ...traces.flatMap(t => t.x)));
@@ -1046,8 +1050,20 @@ function scatter() {
       const shape = {'diamond':'M0 -9L9 0L0 9L-9 0Z','star':'M0 -11L3 -3L11 -3L5 2L7 10L0 5L-7 10L-5 2L-11 -3L-3 -3Z',
                      'triangle-up':'M0 -4L4 3L-4 3Z'}[t.marker.symbol];
       const dot = shape ? element('path',{...attrs,d:shape}) : element('circle',{...attrs,r:t.marker.size/2});
-      const title = element('title',{},`${key || t.name} · ${v} · MSE ${t.text?.[i] ?? t.y[i]}`);
+      const name = front ? `P${i+1}` : t.name;
+      const title = element('title',{},`${name} · MSE ${(t.text?.[i] ?? t.y[i]).toFixed(4)} · Complexity ${v.toFixed(3)}`);
       dot.append(title);
+      if (front) {
+        const px = x(v);
+        for (const offset of [-10,19,-25,34]) {
+          const py = y(t.y[i])+offset;
+          if (py < 11 || py > 320 || labels.some(([a,b]) => Math.abs(px-a)<28 && Math.abs(py-b)<14)) continue;
+          if (t.x.some((other,j) => Math.abs(px-x(other))<16 && Math.abs(py-4-y(t.y[j]))<9)) continue;
+          element('text',{x:px,y:py,'text-anchor':'middle',fill:'var(--fg)','pointer-events':'none'},name);
+          labels.push([px,py]);
+          break;
+        }
+      }
       if (!key) return;
       dots.set(key,dot);
       dot.setAttribute('tabindex',0);
@@ -1069,7 +1085,7 @@ function draw(canvas, row) {
   ctx.scale(scale,scale);
   const cell = w/grid.neurons.length;
   grid.observed.forEach((obs,j) => {
-    const values = obs.y.concat(...grid.rows.map(r => r.curves[j]));
+    const values = obs.y.concat(...grid.rows.filter(r => r.curves).map(r => r.curves[j]));
     const lo = Math.min(...values), hi = Math.max(...values);
     const x = v => j*cell + 5 + v/360*(cell-10);
     const y = v => 103 - (v-lo)/(hi-lo || 1)*98;
@@ -1091,7 +1107,7 @@ rows.forEach((el,i) => {
   el.onmouseleave = el.onblur = () => highlight(selected);
   el.onclick = () => select(keys[i]);
   el.onkeydown = e => { if (['Enter',' '].includes(e.key)) { e.preventDefault(); select(keys[i]); } };
-  new ResizeObserver(() => draw(el.querySelector('canvas'),grid.rows[i])).observe(el);
+  if (grid.rows[i].curves) new ResizeObserver(() => draw(el.querySelector('canvas'),grid.rows[i])).observe(el);
 });
 for (const box of document.querySelectorAll('[data-baseline]')) box.onchange = () => {
   const key = box.dataset.baseline;
@@ -1107,21 +1123,64 @@ update();
 """
 
 
+def _matched_grid(figure, charts):
+    """Join curves to current frontier scores by equation, never by rank or refit error."""
+    if not charts:
+        return None
+    front = next(t for t in figure["traces"] if t.get("mode") == "lines+markers")
+    references = figure["references"]
+    saved = {r["equation"]: r for r in charts["rows"] if r.get("equation") and r["name"] not in references}
+    rows = []
+    for i, (equation, mse, complexity_value) in enumerate(
+        zip(front["customdata"], front["text"], front["x"], strict=True), 1
+    ):
+        curve = saved.get(equation, {})
+        rows.append(
+            {
+                "name": f"P{i}",
+                "label": f"P{i} · MSE {mse:.4f} · Complexity {complexity_value:.3f}",
+                "equation": equation,
+                "expanded_only": curve.get("expanded_only", False),
+                "curves": curve.get("curves"),
+                "refit_mse": curve.get("mse"),
+            }
+        )
+    for row in charts["rows"]:
+        name = row["name"]
+        if name in references:
+            rows.append(row | {"label": f"{name} · MSE {references[name]:.4f}", "refit_mse": row.get("mse")})
+    return charts | {"rows": rows}
+
+
 def _grid_figure(charts):
     if not charts:
         return "<p>Neuron grid not built yet. Run scripts/pareto_grid.py to write charts.json beside wave.json.</p>"
     labels = "".join(f"<span>Neuron {int(n)}</span>" for n in charts["neurons"])
-    rows = "".join(
-        f'<div class="fit" tabindex="0" role="button">{escape(row["name"])}<canvas></canvas></div>'
-        for row in charts["rows"]
-    )
+    rows = []
+    for row in charts["rows"]:
+        note = ""
+        if not row["curves"]:
+            note = "No saved curves · regenerate charts.json"
+        elif row["refit_mse"] is not None and row["name"] != "EDGAR paper model":
+            note = f"Curve refit {row['refit_mse']:.4f}"
+        canvas = "<canvas></canvas>" if row["curves"] else ""
+        rows.append(
+            f'<div class="fit" tabindex="0" role="button"><strong>{escape(row["label"])}</strong>'
+            f"<small>{note}</small>{canvas}</div>"
+        )
     toggle = '<button id="expand"></button>' if any(r.get("expanded_only") for r in charts["rows"]) else ""
-    return f'<div class="bar"><h2>Neuron grid</h2>{toggle}</div><div class="neurons">{labels}</div>{rows}'
+    return (
+        f'<div class="bar"><h2>Neuron grid</h2>{toggle}</div>'
+        "<p>Bold MSE matches the chart: held-out error across the full exploration cohort, "
+        "not just the neurons shown. The curves come from a separate fit, so its MSE can differ.</p>"
+        f'<div class="neurons">{labels}</div>{"".join(rows)}'
+    )
 
 
 def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark"):
     """Render a standalone comparison with one shared copy of the observed trials."""
     figure = _pareto_figure(wave, charts, theme)
+    charts = _matched_grid(figure, charts)
     controls = "".join(
         f'<label style="color:{figure["colors"][name]}"><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
         for name, mse in figure["references"].items()
@@ -1315,7 +1374,7 @@ def serve(args):
             theme = "light" if query.get("theme", ["dark"])[0] == "light" else "dark"
             if url.path == "/charts":
                 charts = None
-                charts_path = path.parent / "charts.json"
+                charts_path = getattr(args, "charts", None) or path.parent / "charts.json"
                 if charts_path.is_file():
                     try:
                         charts = json.loads(charts_path.read_text())
