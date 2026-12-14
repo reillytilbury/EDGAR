@@ -36,6 +36,30 @@ def complexity(text, params):
     return params + min(share, 0.999)
 
 
+def fitted_rows(episodes):
+    """Distinct fitted equations, in discovery order, with one-based probe coordinates."""
+    seen = set()
+    for batch, event in enumerate(episodes, 1):
+        for i, candidate in enumerate(event.get("candidates", []), 1):
+            if candidate.get("status") != "fitted":
+                continue
+            proposal = candidate.get("proposal") or {}
+            metrics = candidate.get("metrics") or {}
+            text, initial = proposal.get("equation"), proposal.get("initial") or {}
+            if not text or text in seen or metrics.get("mse") is None:
+                continue
+            seen.add(text)
+            yield {
+                "equation": text,
+                "initial": initial,
+                "mse": float(metrics["mse"]),
+                "parameters": len(initial),
+                "complexity": complexity(text, len(initial)),
+                "node": event.get("node"),
+                "probe": (batch, i),
+            }
+
+
 def pareto_front(rows):
     """The rows no other row beats on both complexity and MSE, cheapest first."""
     front, best = [], math.inf

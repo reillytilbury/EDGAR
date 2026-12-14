@@ -7,6 +7,7 @@ search climbs while every eligible node stays possible. All such choices go thro
 
 import math
 import re
+from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -45,7 +46,8 @@ class Guide:
         """A weight per name; names without a score get a small weight."""
         known = {n: self.scores[n] for n in names if n in self.scores}
         if self.rank_bias is not None:
-            rank = {n: sum(other < score for other in known.values()) for n, score in known.items()}
+            ordered = sorted(known.values())
+            rank = {n: bisect_left(ordered, score) for n, score in known.items()}
             worst = max(rank.values(), default=0)
             return {
                 n: 1 / (1 + self.rank_bias * rank[n] / worst)

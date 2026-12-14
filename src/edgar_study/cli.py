@@ -306,6 +306,11 @@ def main():
     )
     comparison.set_defaults(func=lambda args: _load("frontier.compare", "run")(args))
 
+    audit = commands.add_parser("frontier-audit", help="Check one-step parent rank bias on a generated run.")
+    audit.add_argument("--run", type=Path, required=True, help="Run directory or wave.json.")
+    audit.add_argument("--seeds", type=Path, help="Export Pareto roots to a new JSON seed file.")
+    audit.set_defaults(func=lambda args: _load("frontier.audit", "run")(args))
+
     viewer = commands.add_parser("frontier-view", help="Serve a live frontier graph and batch replay.")
     viewer.add_argument("--run", type=Path, required=True, help="Run directory or wave.json.")
     viewer.add_argument("--port", type=int, default=8765)

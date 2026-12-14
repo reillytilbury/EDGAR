@@ -13,7 +13,7 @@ from math import cos, sin, sqrt
 from textwrap import wrap
 from urllib.parse import parse_qs, urlsplit
 
-from edgar_study.frontier.complexity import complexity, pareto_front
+from edgar_study.frontier.complexity import fitted_rows, pareto_front
 from edgar_study.frontier.seed import BASELINE_ID, baseline_node
 
 MODES = {
@@ -870,32 +870,6 @@ def _nav(active, theme="dark", step=None):
     )
 
 
-def _complexity_rows(wave):
-    """Every distinct fitted equation in a wave with its complexity and held-out MSE."""
-    rows, seen = [], set()
-    for batch, event in enumerate(wave.get("episodes", []), 1):
-        for i, candidate in enumerate(event.get("candidates", []), 1):
-            if candidate.get("status") != "fitted":
-                continue
-            proposal = candidate.get("proposal") or {}
-            metrics = candidate.get("metrics") or {}
-            text, initial = proposal.get("equation"), proposal.get("initial") or {}
-            if not text or text in seen or metrics.get("mse") is None:
-                continue
-            seen.add(text)
-            rows.append(
-                {
-                    "equation": text,
-                    "mse": float(metrics["mse"]),
-                    "parameters": len(initial),
-                    "complexity": complexity(text, len(initial)),
-                    "node": event.get("node"),
-                    "probe": (batch, i),
-                }
-            )
-    return rows
-
-
 def _pareto_summary(front):
     count = len(front)
     ideas = len({row["node"] for row in front if row["node"] is not None})
@@ -906,7 +880,7 @@ def _pareto_summary(front):
 
 def _pareto_figure(wave, charts=None, theme="dark"):
     """MSE against complexity for every fitted equation, with the Pareto frontier and baselines."""
-    rows = _complexity_rows(wave)
+    rows = list(fitted_rows(wave.get("episodes", [])))
     front = pareto_front(rows)
     values = [row["mse"] for row in rows]
     baseline = (wave.get("baseline_exploration") or {}).get("mse", (charts or {}).get("double_gaussian_mse"))
@@ -1303,7 +1277,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     content = f"<p>{focus}</p>"
     if nodes:
         shortlist = wave.get("shortlist", {}) if final else {}
-        front = pareto_front(_complexity_rows({"episodes": episodes}))
+        front = pareto_front(fitted_rows(episodes))
         frontier = defaultdict(list)
         ranks = {}
         buttons = []

@@ -21,7 +21,7 @@ from matplotlib.figure import Figure
 
 from edgar_study import paper_models
 from edgar_study.datasets import discovery_partition, load_dataset, prepare
-from edgar_study.frontier.complexity import complexity, pareto_front
+from edgar_study.frontier.complexity import complexity, fitted_rows, pareto_front
 from edgar_study.frontier.fits import double_gaussian_parent
 from edgar_study.frontier.grammar import compile_equation
 from edgar_study.frontier.protocol import fit_equation, fit_model
@@ -32,30 +32,11 @@ FEATURES = ("selectivity", "width", "second lobe", "noise", "difficulty")
 
 
 def collect(runs):
-    rows, seen = [], set()
-    for run in runs:
-        wave = json.loads((run / "wave.json").read_text())
-        for event in wave.get("episodes", []):
-            for record in event.get("candidates", []):
-                if record.get("status") != "fitted":
-                    continue
-                proposal = record.get("proposal") or {}
-                metrics = record.get("metrics") or {}
-                text, initial = proposal.get("equation"), proposal.get("initial") or {}
-                if not text or text in seen or metrics.get("mse") is None:
-                    continue
-                seen.add(text)
-                rows.append(
-                    {
-                        "equation": text,
-                        "initial": initial,
-                        "parameters": len(initial),
-                        "mse": float(metrics["mse"]),
-                        "complexity": complexity(text, len(initial)),
-                        "node": event.get("node"),
-                    }
-                )
-    return rows
+    return list(
+        fitted_rows(
+            event for run in runs for event in json.loads((run / "wave.json").read_text())["episodes"]
+        )
+    )
 
 
 def neuron_features(x, y, fit_params, model):
