@@ -1,6 +1,29 @@
 from edgar_study.frontier.viewer import render
 
 
+def test_curve_uses_declared_parameter_order_and_distinguishes_mean_from_one_fit():
+    from edgar_study.frontier.viewer import curve
+
+    wave = _chart_wave()
+    candidate = wave["episodes"][0]["candidates"][1]
+    candidate["metrics"]["mean_parameters"] = [3, 2]
+    example = curve(wave, "1-2")
+    assert "Mean parameters" in example["label"]
+    assert example["y"][::60] == [5, 1, 5]
+    candidate["metrics"]["example_parameters"] = [2, 1]
+    assert curve(wave, "1-2")["y"][::60] == [3, 1, 3]
+
+
+def test_difference_choices_exclude_frontier_points_without_refits():
+    from edgar_study.frontier.viewer import render_charts
+
+    grid = _chart_grid()
+    grid["rows"].append(dict(grid["rows"][0], name="double Gaussian"))
+    page = render_charts(_chart_wave(), grid)
+    options = page.split('aria-label="Curve B">')[1].split("</select>")[0]
+    assert "P1" in options and "double Gaussian" in options and "P2" not in options
+
+
 def test_pareto_equations_share_one_idea_and_keep_their_chart_ranks():
     from edgar_study.frontier.viewer import render_charts
 

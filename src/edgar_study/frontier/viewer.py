@@ -14,7 +14,7 @@ from textwrap import wrap
 from urllib.parse import parse_qs, urlsplit
 
 from edgar_study.frontier.complexity import fitted_rows, pareto_front
-from edgar_study.frontier.seed import BASELINE_ID, baseline_node
+from edgar_study.frontier.seed import BASE, BASE_NAMES, BASELINE_ID, baseline_node
 
 MODES = {
     "single_idea": "Single-idea frontier",
@@ -95,7 +95,9 @@ background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1
 input[type=search]{font:inherit;max-width:100%;padding:6px;background:var(--panel);color:var(--fg);border:1px solid var(--line)}
 .fit{padding:8px;margin:6px 0;border-radius:4px;border-top:1px solid var(--grid)}.fit.dim{opacity:.3}
 .fit small{margin-left:12px}.fit strong{font-variant-numeric:tabular-nums}
-.fit canvas{display:block;width:100%;height:125px}.neurons{display:flex;color:var(--muted)}
+.fit canvas,#diff canvas:not([hidden]){display:block;width:100%;height:125px}.neurons{display:flex;color:var(--muted)}
+.shape svg{display:block;width:100%;max-height:145px;color:var(--accent-2)}
+#diff{padding:8px;background:var(--panel)}#diff output{font-variant-numeric:tabular-nums}
 .neurons span{flex:1;text-align:center}#formula{overflow-wrap:anywhere;min-width:0;flex:1}
 .equation{display:block;max-width:100%;overflow:auto;color:var(--code);padding:8px 0}
 math{font-size:19px;math-style:normal}math mi[mathvariant=normal]{font-family:serif}
@@ -248,6 +250,31 @@ function applyLayout() {
   }
   drawArrows();
 }
+async function preview(item) {
+  if (!item) return;
+  const host = $('.shape',item.closest('.inspector')), fit = item.dataset.equationId;
+  if (host.dataset.fit === fit) return;
+  host.dataset.fit = fit;
+  host.textContent = 'Loading curve…';
+  try {
+    const response = await fetch('/curve?fit='+fit);
+    if (!response.ok) throw Error();
+    const {label,y} = await response.json();
+    if (host.dataset.fit !== fit) return;
+    const lo = Math.min(...y), hi = Math.max(...y);
+    const points = y.map((v,i) => `${8+284*i/(y.length-1)},${101-92*(v-lo)/(hi-lo || 1)}`);
+    host.innerHTML = `<svg viewBox="0 0 300 124" role="img" aria-label="Predicted response by direction">
+      <polyline points="${points.join(' ')}" fill="none" stroke="currentColor" stroke-width="2"/>
+      <g fill="currentColor" font-size="11"><text x="6" y="119">0°</text><text x="138" y="119">180°</text>
+      <text x="269" y="119">360°</text></g></svg>`;
+    host.append(`${label} · ${lo.toFixed(2)} to ${hi.toFixed(2)}`);
+  } catch {
+    if (host.dataset.fit === fit) host.textContent = 'Curve unavailable for this equation.';
+  }
+}
+document.addEventListener('toggle', e => {
+  if (e.target.open && e.target.matches('details[data-score]')) preview(e.target);
+},true);
 function inspect(id, expanded = new Set()) {
   const detail = $$('.inspector').find(el => el.dataset.ideaDetail === id);
   for (const el of $$('.inspector')) el.hidden = el !== detail;
@@ -255,7 +282,11 @@ function inspect(id, expanded = new Set()) {
   emphasize(selected);
   for (const card of $$('[data-card]:not([hidden])')) card.setAttribute('aria-pressed', card.dataset.card === selected);
   if (detail) for (const item of $$('details', detail)) item.open ||= expanded.has(item.dataset.equationId);
-  if (detail) renderMath(detail);
+  if (detail) {
+    renderMath(detail);
+    const fits = $$('details[data-score]',detail);
+    preview(fits.find(el => el.open) || fits.sort((a,b) => a.dataset.score-b.dataset.score)[0]);
+  }
 }
 let query = '', page = 0, cardsMode = false, zoom = 1, family = '', pan;
 document.addEventListener('pointerdown', e => {
@@ -440,6 +471,7 @@ document.addEventListener('click', event => {
       const fit = $(`.inspector:not([hidden]) details[data-rank="${button.dataset.rank}"]`);
       if (fit) {
         fit.open = true;
+        preview(fit);
         fit.scrollIntoView({block:'nearest'});
       }
     }
@@ -787,11 +819,43 @@ def _metrics_detail(metrics):
     return ""
 
 
+def curve(wave, fit):
+    """Evaluate a recorded fit on a full turn, with explicit provenance for older runs."""
+    import numpy as np
+
+    from edgar_study.frontier.grammar import compile_equation
+
+    if fit == "seed":
+        proposal = {"equation": BASE, "initial": dict.fromkeys(BASE_NAMES, 1)}
+        metrics = wave["baseline_exploration"]
+        name = "Double Gaussian"
+    else:
+        batch, index = map(int, fit.split("-"))
+        if min(batch, index) < 1:
+            raise ValueError("Invalid fit.")
+        candidate = wave["episodes"][batch - 1]["candidates"][index - 1]
+        proposal, metrics = candidate["proposal"], candidate["metrics"]
+        name = f"Batch {batch} · #{index}"
+    equation = compile_equation(proposal)
+    if "example_parameters" in metrics:
+        params, label = metrics["example_parameters"], "First exploration neuron"
+    elif "mean_parameters" in metrics:
+        params, label = metrics["mean_parameters"], "Mean parameters · illustrative"
+    elif fit != "seed":
+        params, label = equation.initial.values(), "Initial parameters · illustrative"
+    else:
+        raise ValueError("No recorded parameters.")
+    y = np.asarray(equation.model(np.linspace(0, 2 * np.pi, 121), *params))
+    if not np.isfinite(y).all():
+        raise ValueError("Nonfinite curve.")
+    return {"label": f"{name} · {label}", "y": y.tolist()}
+
+
 def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links=""):
     seed = idea.get("equation") if node == BASELINE_ID else None
     cards = (
         [
-            '<details class="probe" data-equation-id="seed">'
+            '<details class="probe" data-equation-id="seed" data-score="0">'
             f"<summary>Starting equation · {_score_label(baseline_metrics)}</summary>"
             f"<code>{escape(seed)}</code>{_metrics_detail(baseline_metrics)}</details>"
         ]
@@ -825,10 +889,12 @@ def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links="")
             score = _score_label(candidate.get("metrics"), reason)
             error = candidate.get("error")
             rank = ranks.get((batch, i))
+            value = (candidate.get("metrics") or {}).get("score")
+            attr = f' data-score="{float(value)}"' if value is not None else ""
             if rank:
                 label = f'<strong class="key">{rank} · MSE {candidate["metrics"]["mse"]:.4f}</strong>'
             equations.append(
-                f'<details data-equation-id="{batch}-{i}" data-rank="{rank or ""}"><summary>{label} · {score}</summary>'
+                f'<details data-equation-id="{batch}-{i}" data-rank="{rank or ""}"{attr}><summary>{label} · {score}</summary>'
                 f"<code>{escape(equation)}</code>{_metrics_detail(candidate.get('metrics'))}"
                 + (f"<p>{escape(error)}</p>" if error else "")
                 + "</details>"
@@ -852,6 +918,7 @@ def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links="")
         f'<aside class="inspector" data-idea-detail="{escape(node)}" aria-label="Idea details" hidden>'
         '<button type="button" data-close aria-label="Close idea details">Close</button>'
         f"<h2>{escape(_label(idea))}</h2><p>{escape(idea['text'])}</p>"
+        '<small class="shape"></small>'
         f"{links}<small>{len(probes)} probe(s)</small>{history}</aside>"
     )
 
@@ -1007,6 +1074,13 @@ function update() {
 }
 function select(key) {
   selected = key === selected ? undefined : key;
+  const i = keys.indexOf(selected);
+  if (diff && grid.rows[i]?.curves) {
+    const [a,b] = diff.querySelectorAll('select');
+    if (!a.value || b.value) { a.value = i; b.value = ''; }
+    else if (+a.value !== i) b.value = i;
+    compare();
+  }
   update();
 }
 function element(tag, attrs, text) {
@@ -1074,7 +1148,7 @@ function scatter() {
   }
   highlight(selected);
 }
-function draw(canvas, row) {
+function draw(canvas, row, limit = null) {
   const w = canvas.clientWidth;
   if (!w) return;
   const scale = devicePixelRatio || 1;
@@ -1084,22 +1158,51 @@ function draw(canvas, row) {
   ctx.scale(scale,scale);
   const cell = w/grid.neurons.length;
   grid.observed.forEach((obs,j) => {
-    const values = obs.y.concat(...grid.rows.filter(r => r.curves).map(r => r.curves[j]));
+    const values = limit === null ? obs.y.concat(...grid.rows.filter(r => r.curves).map(r => r.curves[j])) : [-limit,limit];
     const lo = Math.min(...values), hi = Math.max(...values);
     const x = v => j*cell + 5 + v/360*(cell-10);
     const y = v => 103 - (v-lo)/(hi-lo || 1)*98;
     ctx.fillStyle = getComputedStyle(document.body).getPropertyValue('--muted');
     ctx.globalAlpha = .32;
-    obs.x.forEach((v,i) => ctx.fillRect(x(v)-1,y(obs.y[i])-1,2,2));
+    if (limit === null) obs.x.forEach((v,i) => ctx.fillRect(x(v)-1,y(obs.y[i])-1,2,2));
+    else ctx.fillRect(x(0),y(0),cell-10,1);
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
-    for (const v of [0,180,360]) ctx.fillText(v,x(v),120);
+    for (const v of [0,180,360]) ctx.fillText(v,v === 0 ? x(v)+3 : v === 360 ? x(v)-6 : x(v),120);
     ctx.strokeStyle = colors[row.name] || getComputedStyle(document.body).getPropertyValue('--accent-2');
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     grid.grid_x.forEach((v,i) => ctx.lineTo(x(v),y(row.curves[j][i])));
     ctx.stroke();
   });
+}
+const diff = document.querySelector('#diff');
+function compare() {
+  if (!diff) return;
+  const [a,b] = Array.from(diff.querySelectorAll('select'));
+  const [first,second] = [a,b].map(el => grid.rows[el.value]);
+  const canvas = diff.querySelector('canvas'), output = diff.querySelector('output');
+  canvas.hidden = !first || !second;
+  if (canvas.hidden) { output.textContent = ''; return; }
+  const curves = first.curves.map((line,j) => line.map((v,i) => v-second.curves[j][i]));
+  const peak = Math.max(...curves.flat().map(Math.abs));
+  const title = `${first.name} − ${second.name} · peak |Δ| ${peak.toFixed(4)} · shared scale ±${peak.toFixed(4)}`;
+  output.textContent = title;
+  draw(canvas,{curves},peak || 1);
+  canvas.onpointerleave = () => { output.textContent = title; };
+  canvas.onpointermove = e => {
+    const cell = canvas.clientWidth/grid.neurons.length;
+    const j = Math.min(grid.neurons.length-1,Math.floor(e.offsetX/cell));
+    const degrees = (e.offsetX-j*cell-5)/(cell-10)*360;
+    const i = grid.grid_x.reduce((best,x,k) => Math.abs(x-degrees)<Math.abs(grid.grid_x[best]-degrees) ? k : best,0);
+    output.textContent = `Neuron ${grid.neurons[j]} · ${grid.grid_x[i]}° · ${first.curves[j][i].toFixed(4)} − ${second.curves[j][i].toFixed(4)} = ${curves[j][i].toFixed(4)}`;
+  };
+}
+if (diff) {
+  const [a,b] = diff.querySelectorAll('select');
+  diff.onchange = compare;
+  diff.querySelector('button').onclick = () => { [a.value,b.value] = [b.value,a.value]; compare(); };
+  new ResizeObserver(compare).observe(diff);
 }
 rows.forEach((el,i) => {
   el.onmouseenter = el.onfocus = () => highlight(keys[i]);
@@ -1112,11 +1215,23 @@ for (const box of document.querySelectorAll('[data-baseline]')) box.onchange = (
   const key = box.dataset.baseline;
   if (box.checked) hidden.delete(key); else hidden.add(key);
   if (hidden.has(selected)) selected = undefined;
+  if (diff) {
+    for (const el of diff.querySelectorAll('select')) {
+      for (const option of el.options) option.disabled = hidden.has(keys[option.value]);
+      if (el.selectedOptions[0]?.disabled) el.value = '';
+    }
+    compare();
+  }
   scatter();
   update();
 };
 if (expand) expand.onclick = () => { expanded = !expanded; update(); };
-document.querySelector('#clear').onclick = () => { selected = undefined; update(); };
+document.querySelector('#clear').onclick = () => {
+  selected = undefined;
+  for (const el of document.querySelectorAll('#diff select')) el.value = '';
+  compare();
+  update();
+};
 new ResizeObserver(scatter).observe(svg);
 update();
 """
@@ -1168,11 +1283,27 @@ def _grid_figure(charts):
             f"<small>{note}</small>{canvas}</div>"
         )
     toggle = '<button id="expand"></button>' if any(r.get("expanded_only") for r in charts["rows"]) else ""
+    options = [
+        f'<option value="{i}">{escape(r["name"])}</option>'
+        for i, r in enumerate(charts["rows"])
+        if r.get("curves")
+    ]
+    difference = ""
+    if len(options) > 1:
+        choices = "".join(options)
+        difference = (
+            '<div id="diff"><div class="bar"><strong>Response difference</strong>'
+            f'<select aria-label="Curve A"><option value="">Curve A</option>{choices}</select> − '
+            f'<select aria-label="Curve B"><option value="">Curve B</option>{choices}</select>'
+            "<button>Swap</button><output></output></div>"
+            "<small>Choose two fits here or click two points. Above zero means A predicts more than B. Hover for values.</small>"
+            '<canvas hidden aria-label="A minus B by direction, zero in the middle"></canvas></div>'
+        )
     return (
         f'<div class="bar"><h2>Neuron grid</h2>{toggle}</div>'
         "<p>Bold MSE matches the chart: held-out error across the full exploration cohort, "
         "not just the neurons shown. The curves come from a separate fit, so its MSE can differ.</p>"
-        f'<div class="neurons">{labels}</div>{"".join(rows)}'
+        f'<div class="neurons">{labels}</div>{difference}{"".join(rows)}'
     )
 
 
@@ -1365,7 +1496,7 @@ def serve(args):
 
         def do_GET(self):
             url = urlsplit(self.path)
-            if url.path not in ("/", "/charts"):
+            if url.path not in ("/", "/charts", "/curve"):
                 self.send_error(404)
                 return
             query = parse_qs(url.query)
@@ -1389,6 +1520,14 @@ def serve(args):
                 self.send_error(503, "Wave snapshot unavailable")
                 return
             theme = "light" if query.get("theme", ["dark"])[0] == "light" else "dark"
+            if url.path == "/curve":
+                try:
+                    result = curve(wave, query["fit"][0])
+                except (KeyError, IndexError, ValueError, TypeError, ArithmeticError):
+                    self.send_error(404, "No curve for this fit")
+                    return
+                self._send(json.dumps(result).encode(), "application/json")
+                return
             if url.path == "/charts":
                 charts = None
                 charts_path = getattr(args, "charts", None) or path.parent / "charts.json"

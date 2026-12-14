@@ -23,6 +23,7 @@ def test_measure_reports_whole_curve_and_per_bin_error_for_a_perfect_fit():
     assert result["mse"] < 1e-8
     assert result["training_mse"] < 1e-8
     assert result["parameters"] == 2
+    assert result["example_parameters"] == pytest.approx([2, 1], abs=1e-4)
     assert len(result["angle_mse"]) == 12
     assert all(value is not None and value < 1e-8 for value in result["angle_mse"])
     assert "initialization" not in result
