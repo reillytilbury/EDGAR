@@ -30,9 +30,9 @@ def test_held_out_responses_cannot_relax_training_bounds():
     train, held = split_trials(x)
     x[:, train] = np.arccos(0.01)
     y = np.ones_like(x)
-    first = fit_equation(eq, (x, y), 100, fitter="symbfitrs", starts=1)
+    first = fit_equation(eq, (x, y), 100, fitter="symbfitrs", starts=1, budget_ms=250)
     y[:, held] = 1e4
-    second = fit_equation(eq, (x, y), 100, fitter="symbfitrs", starts=1)
+    second = fit_equation(eq, (x, y), 100, fitter="symbfitrs", starts=1, budget_ms=250)
     assert first.params[0, 0] == pytest.approx(11, abs=0.01)
     np.testing.assert_allclose(first.params, second.params, atol=1e-5)
     assert second.mse > 1e6

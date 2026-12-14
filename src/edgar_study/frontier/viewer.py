@@ -1046,15 +1046,17 @@ const svg = document.querySelector('#pareto');
 const rows = Array.from(document.querySelectorAll('.fit'));
 const dots = new Map(), hidden = new Set();
 const keys = grid.rows.map(r => Object.hasOwn(references, r.name) ? r.name : r.equation);
-const expand = document.querySelector('#expand');
-let selected, expanded = false;
+let selected;
 function highlight(key) {
   for (const [id, dot] of dots) dot.classList.toggle('highlight', id === key);
 }
 function update() {
+  const pair = diff ? diff.querySelectorAll('select') : [];
+  const aIndex = pair[0]?.value ? +pair[0].value : -1;
+  const bIndex = pair[1]?.value ? +pair[1].value : -1;
   rows.forEach((row, i) => {
     const active = selected && keys[i] === selected;
-    row.hidden = hidden.has(keys[i]) || (!expanded && grid.rows[i].expanded_only && !active);
+    row.hidden = hidden.has(keys[i]) || (diff && i !== aIndex && i !== bIndex);
     row.classList.toggle('active', !!active);
     row.classList.toggle('dim', !!selected && keys.includes(selected) && !active);
   });
@@ -1071,19 +1073,15 @@ function update() {
     if (!item?.curves) formula.append(' · No saved neuron curves');
   } else formula.textContent = 'Select a frontier point or a row to compare fits.';
   document.querySelector('#clear').hidden = !selected;
-  if (expand) {
-    expand.textContent = expanded ? 'Show largest MSE steps' : 'Show full front';
-    expand.setAttribute('aria-expanded', expanded);
-  }
   highlight(selected);
 }
 function select(key) {
   selected = key === selected ? undefined : key;
   const i = keys.indexOf(selected);
-  if (diff && grid.rows[i]?.curves) {
+  if (diff && i >= 0 && grid.rows[i]?.curves) {
     const [a,b] = diff.querySelectorAll('select');
-    if (!a.value || b.value) { a.value = i; b.value = ''; }
-    else if (+a.value !== i) b.value = i;
+    if (+b.value === i) { const old = a.value; a.value = i; b.value = old; }
+    else if (+a.value !== i) a.value = i;
     compare();
   }
   update();
@@ -1205,8 +1203,8 @@ function compare() {
 }
 if (diff) {
   const [a,b] = diff.querySelectorAll('select');
-  diff.onchange = compare;
-  diff.querySelector('button').onclick = () => { [a.value,b.value] = [b.value,a.value]; compare(); };
+  diff.onchange = () => { compare(); update(); };
+  diff.querySelector('button').onclick = () => { [a.value,b.value] = [b.value,a.value]; compare(); update(); };
   new ResizeObserver(compare).observe(diff);
 }
 rows.forEach((el,i) => {
@@ -1230,10 +1228,9 @@ for (const box of document.querySelectorAll('[data-baseline]')) box.onchange = (
   scatter();
   update();
 };
-if (expand) expand.onclick = () => { expanded = !expanded; update(); };
 document.querySelector('#clear').onclick = () => {
   selected = undefined;
-  for (const el of document.querySelectorAll('#diff select')) el.value = '';
+  for (const el of document.querySelectorAll('#diff select')) el.value = el.querySelector('option[selected]')?.value || '';
   compare();
   update();
 };
@@ -1287,25 +1284,31 @@ def _grid_figure(charts):
             f'<div class="fit" tabindex="0" role="button"><strong>{escape(row["label"])}</strong>'
             f"<small>{note}</small>{canvas}</div>"
         )
-    toggle = '<button id="expand"></button>' if any(r.get("expanded_only") for r in charts["rows"]) else ""
-    options = [
-        f'<option value="{i}">{escape(r["name"])}</option>'
-        for i, r in enumerate(charts["rows"])
-        if r.get("curves")
-    ]
+    option_rows = [(i, row) for i, row in enumerate(charts["rows"]) if row.get("curves")]
     difference = ""
-    if len(options) > 1:
-        choices = "".join(options)
+    if len(option_rows) > 1:
+        default_a = option_rows[0][0]
+        default_b = next(
+            (i for i, row in option_rows if row["name"] == "double Gaussian" and i != default_a),
+            option_rows[1][0],
+        )
+
+        def choices(selected_index):
+            return "".join(
+                f'<option value="{i}"{" selected" if i == selected_index else ""}>{escape(row["name"])}</option>'
+                for i, row in option_rows
+            )
+
         difference = (
             '<div id="diff"><div class="bar"><strong>Response difference</strong>'
-            f'<select aria-label="Curve A"><option value="">Curve A</option>{choices}</select> − '
-            f'<select aria-label="Curve B"><option value="">Curve B</option>{choices}</select>'
+            f'<select aria-label="Curve A"><option value="">Curve A</option>{choices(default_a)}</select> − '
+            f'<select aria-label="Curve B"><option value="">Curve B</option>{choices(default_b)}</select>'
             "<button>Swap</button><output></output></div>"
-            "<small>Choose two fits here or click two points. Above zero means A predicts more than B. Hover for values.</small>"
+            "<small>Click a Pareto point to make it A, or choose A and B here. Above zero means A predicts more than B. Hover for values.</small>"
             '<canvas hidden aria-label="A minus B by direction, zero in the middle"></canvas></div>'
         )
     return (
-        f'<div class="bar"><h2>Neuron grid</h2>{toggle}</div>'
+        '<div class="bar"><h2>Neuron grid</h2></div>'
         "<p>Bold MSE matches the chart: held-out error across the full exploration cohort, "
         "not just the neurons shown. The curves come from a separate fit, so its MSE can differ.</p>"
         f'<div class="neurons">{labels}</div>{difference}{"".join(rows)}'

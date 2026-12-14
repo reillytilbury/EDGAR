@@ -24,6 +24,22 @@ def test_difference_choices_exclude_frontier_points_without_refits():
     assert "P1" in options and "double Gaussian" in options and "P2" not in options
 
 
+def test_charts_grid_defaults_to_one_a_row_and_one_b_row():
+    from edgar_study.frontier.viewer import render_charts
+
+    grid = _chart_grid()
+    grid["rows"][0]["expanded_only"] = True
+    grid["rows"].append(dict(grid["rows"][0], name="double Gaussian", equation="baseline", mse=2.8591))
+    grid["rows"].append(dict(grid["rows"][0], name="EDGAR paper model", equation="paper", mse=2.8381))
+    page = render_charts(_chart_wave(), grid)
+    assert 'id="expand"' not in page and "Show full front" not in page
+    curve_a = page.split('aria-label="Curve A">')[1].split("</select>")[0]
+    curve_b = page.split('aria-label="Curve B">')[1].split("</select>")[0]
+    assert '<option value="0" selected>P1</option>' in curve_a
+    assert '<option value="2" selected>double Gaussian</option>' in curve_b
+    assert "Click a Pareto point to make it A" in page
+
+
 def test_pareto_equations_share_one_idea_and_keep_their_chart_ranks():
     from edgar_study.frontier.viewer import render_charts
 
