@@ -1,5 +1,6 @@
 """Serve a local, read-only replay of a frontier wave."""
 
+import gzip
 import json
 import os
 from collections import Counter, defaultdict
@@ -8,7 +9,7 @@ from graphlib import TopologicalSorter
 from hashlib import sha256
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from math import ceil, sqrt
+from math import cos, sin, sqrt
 from textwrap import wrap
 from urllib.parse import parse_qs, urlsplit
 
@@ -58,7 +59,10 @@ a.active{color:var(--active);font-weight:700}.graph-shell{position:relative;bord
 .node text{fill:var(--fg);font-size:12px;font-weight:650;text-anchor:middle;pointer-events:none;user-select:none}
 .node .sub{fill:var(--node-sub);font-size:10px;font-weight:400}.route path{fill:none;stroke:var(--route);stroke-width:1.5}
 .route circle{fill:var(--route-node);stroke:var(--route)}.route text{fill:var(--fg);font-size:9px;text-anchor:middle}
-button{font:inherit;color:var(--accent);background:var(--panel);border:1px solid var(--line);border-radius:4px;cursor:pointer}
+button,select{font:inherit;color:var(--accent);background:var(--panel);border:1px solid var(--line);border-radius:6px;cursor:pointer;padding:4px 8px}
+button:hover,select:hover{border-color:var(--active)}button:disabled{opacity:.45;cursor:default}
+#play{min-width:74px;background:var(--active);color:var(--bg)}#step{flex:1;max-width:none;min-width:90px}
+#family{max-width:220px}.tip{color:var(--muted)}.bar strong{font-variant-numeric:tabular-nums}
 .inspector{position:absolute;right:0;top:0;width:min(360px,100%);max-height:100%;overflow:auto;z-index:1;
 background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px;overflow-wrap:anywhere}
 .inspector>button{float:right;margin-left:8px}.probe{border-top:1px solid var(--line);margin-top:8px;padding-top:8px}
@@ -69,10 +73,17 @@ background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1
 .cards:not([hidden]){flex:3 1 540px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(225px,100%),1fr));gap:8px}
 .map{min-width:0;flex:3 1 540px}.viewport{overflow:auto;background:var(--panel);max-height:65dvh}
 #overview{display:block;width:100%;height:60dvh}.vertex{fill:var(--node-line);cursor:pointer;stroke:var(--panel);stroke-width:2}
-.vertex.pareto,.key{fill:var(--active);color:var(--active)}.node.pareto rect{stroke:var(--active);stroke-width:4}
+.vertex{fill:var(--family);transition:opacity .15s}.light .vertex{filter:brightness(.78)}
+.vertex.pareto,.key{fill:var(--active);color:var(--active)}.vertex.pareto{stroke:var(--fg);stroke-width:2.5}
+.node.pareto rect{stroke:var(--active);stroke-width:4}
+.root-ring{fill:none;stroke:var(--family);stroke-width:2;pointer-events:none}
+.vertex.faded + .root-ring{opacity:.15}
+.vertex.current{stroke-dasharray:4 2;stroke-width:5}.viewport{cursor:grab;touch-action:none;border-radius:9px}
+.root-name{fill:var(--fg);pointer-events:none;text-anchor:middle;paint-order:stroke;stroke:var(--panel);stroke-width:.3em}
+.batch-fit{border-top:1px solid var(--line);padding:8px 0;color:var(--muted)}
 .vertex.current,.vertex.linked{stroke:var(--accent);stroke-width:3}
 .vertex:is(.chosen,:focus-visible,:hover){stroke:var(--fg);stroke-width:4;outline:none}
-.vertex.faded{opacity:.18}.connection{stroke:var(--route);opacity:.22;fill:none;pointer-events:none}
+.vertex.faded{opacity:.12}.connection{stroke:var(--route);opacity:.64;fill:none;pointer-events:none;stroke-width:1.5}
 .connection.linked{stroke:var(--active);opacity:1;stroke-width:2}
 #overview:has(.linked) .connection:not(.linked){opacity:.04}
 #caption{display:block;padding:8px 0;overflow-wrap:anywhere}
@@ -84,8 +95,88 @@ background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1
 input[type=search]{font:inherit;max-width:100%;padding:6px;background:var(--panel);color:var(--fg);border:1px solid var(--line)}
 .fit{padding:6px;margin:6px 0;border-radius:4px}.fit.dim{opacity:.3}
 .fit canvas{display:block;width:100%;height:125px}.neurons{display:flex;color:var(--muted)}
-.neurons span{flex:1;text-align:center}#formula{overflow-wrap:anywhere}
+.neurons span{flex:1;text-align:center}#formula{overflow-wrap:anywhere;min-width:0;flex:1}
+.equation{display:block;max-width:100%;overflow:auto;color:var(--code);padding:8px 0}
+math{font-size:19px;math-style:normal}math mi[mathvariant=normal]{font-family:serif}
+.equation:focus{outline:1px solid var(--line)}.equation button{position:sticky;left:0;display:block;margin-bottom:6px;font-size:11px}
+dialog{width:min(1100px,96vw);color:var(--fg);background:var(--panel);border:1px solid var(--line);border-radius:10px}
+dialog::backdrop{background:#0009}dialog math{font-size:24px}dialog code{overflow-wrap:anywhere}
 summary{cursor:pointer;padding:3px 0}code{color:var(--code);white-space:pre-wrap}input{accent-color:var(--accent-2);max-width:150px}
+"""
+
+MATH_SCRIPT = r"""
+function typeset(host, source) {
+  host.textContent = source;
+  if (!source || source.length > 1200) return;
+  const tokens = source.match(/\*\*|[<>]=|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_]\w*|\S/g) || [];
+  const rank = {'<':1,'>':1,'<=':1,'>=':1,'+':2,'-':2,'*':3,'/':3,'**':5};
+  const symbols = new Map(Object.entries({theta:'θ',pi:'π',alpha:'α',beta:'β',sigma:'σ',mu:'μ',phi:'φ',delta:'δ'}));
+  function m(tag,...parts) {
+    const node = document.createElementNS('http://www.w3.org/1998/Math/MathML',tag);
+    node.append(...parts);
+    return node;
+  }
+  const op = s => m('mo',({'*':'·','-':'−','<=':'≤','>=':'≥'})[s] || s);
+  const group = x => m('mrow',op('('),x,op(')'));
+  let pos = 0;
+  function parse(min=1) {
+    const token = tokens[pos++];
+    let left;
+    if (token === '-' || token === '+') left = m('mrow',op(token),parse(4));
+    else if (token === '(' || tokens[pos] === '(' && /^[a-zA-Z_]/.test(token)) {
+      if (token !== '(') pos++;
+      const inner = parse();
+      if (tokens[pos++] !== ')') throw Error();
+      if (token === '(') left = group(inner);
+      else if (token === 'sqrt') left = m('msqrt',inner);
+      else if (token === 'abs') left = m('mrow',op('|'),inner,op('|'));
+      else if (token === 'exp' && !inner.querySelector('mfrac,msup')) left = m('msup',m('mi','e'),inner);
+      else left = m('mrow',m('mi',token),group(inner));
+    } else if (token && /^[.\d]/.test(token)) left = m('mn',token);
+    else if (token && /^[A-Za-z_]/.test(token)) {
+      const match = token.match(/^(.+?)(?:_(.+)|(\d+))$/);
+      const base = match ? match[1] : token;
+      left = m('mi',symbols.get(base) || base);
+      if (match) left = m('msub',left,m('mtext',match[2] || match[3]));
+    } else throw Error();
+    while (rank[tokens[pos]] >= min) {
+      const sign = tokens[pos++];
+      const right = parse(rank[sign] + (sign === '**' ? 0 : 1));
+      if (sign === '/') left = m('mfrac',left,right);
+      else if (sign === '**') left = m('msup',left.localName === 'msup' ? group(left) : left,right);
+      else left = m('mrow',left,op(sign),right);
+    }
+    return left;
+  }
+  try {
+    const math = m('math',parse());
+    if (pos !== tokens.length) return;
+    math.setAttribute('aria-label',source);
+    host.classList.add('equation');
+    host.replaceChildren(math);
+    const button = document.createElement('button');
+    button.textContent = 'Enlarge · source';
+    button.onclick = () => {
+      const dialog = document.createElement('dialog');
+      const code = document.createElement('code'), close = document.createElement('button');
+      const display = document.createElement('div');
+      display.className = 'equation';
+      display.append(math.cloneNode(true));
+      code.textContent = source;
+      close.textContent = 'Close';
+      close.onclick = () => dialog.close();
+      dialog.onclose = () => dialog.remove();
+      dialog.append(close,display,code);
+      document.body.append(dialog);
+      dialog.showModal();
+    };
+    host.prepend(button);
+  } catch {}
+}
+function renderMath(scope) {
+  if (!scope) return;
+  for (const code of scope.querySelectorAll('code:not(.equation)')) typeset(code,code.textContent);
+}
 """
 
 THEME_SCRIPT = """
@@ -163,8 +254,19 @@ function inspect(id, expanded = new Set()) {
   emphasize(selected);
   for (const card of $$('[data-card]:not([hidden])')) card.setAttribute('aria-pressed', card.dataset.card === selected);
   if (detail) for (const item of $$('details', detail)) item.open ||= expanded.has(item.dataset.equationId);
+  if (detail) renderMath(detail);
 }
-let query = '', page = 0, cardsMode = false, zoom = 1;
+let query = '', page = 0, cardsMode = false, zoom = 1, family = '', pan;
+document.addEventListener('pointerdown', e => {
+  const view = e.target.closest('.viewport');
+  if (!view || e.target.closest('.vertex') || e.button !== 0) return;
+  view.setPointerCapture(e.pointerId);
+  pan = {view,x:e.clientX+view.scrollLeft,y:e.clientY+view.scrollTop};
+});
+document.addEventListener('pointermove', e => {
+  if (pan) pan.view.scrollTo(pan.x-e.clientX,pan.y-e.clientY);
+});
+document.addEventListener('lostpointercapture', () => { pan = undefined; });
 function emphasize(id) {
   if (!$('#overview')) return;
   const linked = new Set();
@@ -178,7 +280,7 @@ function emphasize(id) {
     v.classList.toggle('chosen',v.dataset.vertex === id);
     if (v.dataset.vertex === id) $('#caption').textContent = v.textContent;
   }
-  if (!id) $('#caption').textContent = 'Hover for labels and connections · Select a node for routes and fits';
+  if (!id) $('#caption').textContent = 'Ring: root · Dashed: current probe · Colour: founding idea · Hover for links, click for equations';
 }
 for (const type of ['pointerover','pointerout','focusin','focusout']) document.addEventListener(type, event => {
   if (event.target.matches('.vertex')) emphasize(type.endsWith('out') ? selected : event.target.dataset.vertex);
@@ -188,13 +290,42 @@ function sizeMap() {
   svg.style.width = `${zoom*100}%`;
   svg.style.height = `${zoom*60}dvh`;
 }
+function labelRoots() {
+  const svg = $('#overview');
+  if (!svg || !svg.clientWidth) return;
+  const scale = svg.getScreenCTM().a;
+  const bounds = svg.viewBox.baseVal;
+  const points = $$('.vertex',svg).map(v => [Number(v.getAttribute('cx')), Number(v.getAttribute('cy'))]);
+  const boxes = [];
+  for (const label of $$('.root-name',svg)) {
+    const x = Number(label.getAttribute('x')), y = Number(label.dataset.y);
+    const w = label.textContent.length*3.4/scale, h = 8/scale;
+    label.style.fontSize = `${11/scale}px`;
+    label.style.display = 'none';
+    for (const side of [1,-1]) {
+      const cy = y + side*(20+h);
+      if (x-w < bounds.x || x+w > bounds.x+bounds.width || cy-h < bounds.y || cy+h > bounds.y+bounds.height) continue;
+      if (points.some(([px,py]) => Math.abs(x-px)<w+14 && Math.abs(cy-py)<h+14)) continue;
+      if (boxes.some(([px,py,pw]) => Math.abs(x-px)<w+pw && Math.abs(cy-py)<2*h)) continue;
+      boxes.push([x,cy,w]);
+      label.setAttribute('y',cy+4/scale);
+      label.style.display = '';
+      break;
+    }
+  }
+}
+const mapObserver = new ResizeObserver(labelRoots);
 function browse(jump) {
+  mapObserver.disconnect();
   const input = $('#ideas');
   if (!input) return;
-  if (jump !== undefined) query = '';
+  if (jump !== undefined) query = family = '';
   input.value = query;
+  $('#family').value = family;
+  if ($('#family').selectedIndex < 0) $('#family').value = family = '';
   const cards = $$('[data-card]');
-  const matches = cards.filter(c => (c.dataset.card + ' ' + c.textContent).toLowerCase().includes(query.toLowerCase()));
+  const matches = cards.filter(c => (!family || c.dataset.family === family) &&
+    (c.dataset.card + ' ' + c.textContent).toLowerCase().includes(query.toLowerCase()));
   const ids = new Set(matches.map(c => c.dataset.card));
   for (const v of $$('.vertex')) v.classList.toggle('faded',!ids.has(v.dataset.vertex));
   $('.cards').hidden = !cardsMode;
@@ -203,6 +334,8 @@ function browse(jump) {
   for (const b of $$('#back,#more')) b.hidden = !cardsMode;
   for (const b of $$('[data-zoom]')) b.hidden = cardsMode;
   sizeMap();
+  mapObserver.observe($('#overview'));
+  for (const label of $$('.root-name')) label.style.opacity = ids.has(label.dataset.root) ? 1 : .12;
   emphasize(selected);
   const size = 24;
   if (jump !== undefined) page = Math.floor(matches.findIndex(c => c.dataset.card === jump) / size);
@@ -283,8 +416,11 @@ document.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (button?.id === 'view') { cardsMode = !cardsMode; browse(selected); }
   if (button?.hasAttribute('data-zoom')) {
+    const view = $('.viewport'), ratio = zoom;
+    const x = view.scrollLeft + view.clientWidth/2, y = view.scrollTop + view.clientHeight/2;
     zoom = Math.max(1,Math.min(8,zoom * Number(button.dataset.zoom)));
     sizeMap();
+    view.scrollTo(x*zoom/ratio-view.clientWidth/2,y*zoom/ratio-view.clientHeight/2);
   }
   const vertex = event.target.closest('.vertex');
   if (vertex) inspect(vertex.dataset.vertex === selected ? undefined : vertex.dataset.vertex);
@@ -307,24 +443,68 @@ document.addEventListener('click', event => {
   }
   if (event.target.closest('[data-close]')) closeInspector();
 });
+let playing = false, speed = 1, timer, request;
+function controls() {
+  if (!$('#play')) return;
+  $('#play').textContent = playing ? 'Ⅱ Pause' : '▶ Play';
+  $('#speed').value = String(speed);
+}
+function schedule() {
+  clearTimeout(timer);
+  controls();
+  if (playing) timer = setTimeout(advance,1000/speed);
+  else if ($('main').dataset.live === 'true') timer = setTimeout(() => refresh(null),2000);
+}
+function advance() {
+  const step = $('#step');
+  refresh(+step.value >= +step.max ? 0 : +step.value+1);
+}
+function seek(step) {
+  playing = false;
+  refresh(step);
+}
 document.addEventListener('change', event => {
-  if (event.target.id === 'step') location.search = '?step=' + event.target.value;
+  const el = event.target;
+  if (el.id === 'step') seek(+el.value);
+  if (el.id === 'speed') { speed = +el.value; schedule(); }
+  if (el.id === 'family') { family = el.value; page = 0; inspect(); browse(); }
 });
-async function refresh() {
+document.addEventListener('click', event => {
+  const button = event.target.closest('button');
+  if (button?.id === 'play') {
+    playing = !playing;
+    request?.abort();
+    if (playing) advance(); else schedule();
+  }
+  if (button?.hasAttribute('data-seek')) seek(button.dataset.seek === 'live' ? null : +button.dataset.seek);
+});
+async function refresh(step) {
+  clearTimeout(timer);
+  request?.abort();
+  const controller = request = new AbortController();
+  controls();
   const current = $('main');
-  if (current.dataset.live !== 'true') return;
+  const url = new URL(location.href);
+  if (step === null) url.searchParams.delete('step'); else url.searchParams.set('step', step);
+  const params = new URLSearchParams(url.search);
+  params.set('fragment',1);
+  params.set('theme',document.body.className);
+  if (step === null && current.dataset.live === 'true') params.set('since',current.dataset.snapshot);
   try {
-    const response = await fetch('/?fragment=1&theme=' + document.body.className, {cache: 'no-store'});
-    if (response.ok) {
+    const response = await fetch('/?' + params, {cache:'no-store', signal:controller.signal});
+    if (!response.ok) throw Error();
+    if (response.status !== 204) {
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
       const fresh = $('main', doc);
-      if (fresh && !dragging && fresh.dataset.snapshot !== current.dataset.snapshot) {
+      if (fresh && !dragging && !pan && !controller.signal.aborted) {
         const panel = $('.inspector:not([hidden])', current);
         const expanded = new Set($$('details[open]', panel || current).map(el => el.dataset.equationId));
         const top = panel?.scrollTop || 0;
         const searching = document.activeElement === $('#ideas');
         const viewport = $('.viewport');
         current.replaceWith(fresh);
+        renderMath($('.batch-fit'));
+        history.replaceState(null,'',url);
         browse();
         if (viewport) $('.viewport')?.scrollTo(viewport.scrollLeft, viewport.scrollTop);
         if (searching) $('#ideas')?.focus();
@@ -332,14 +512,20 @@ async function refresh() {
         inspect(selected, expanded);
         const detail = $('.inspector:not([hidden])');
         if (detail) detail.scrollTop = top;
+        if (playing && +$('#step').value >= +$('#step').max) playing = false;
       }
     }
-  } catch {}
-  setTimeout(refresh, 2000);
+  } catch {
+    if (controller.signal.aborted) return;
+    playing = false;
+    if ($('#play')) $('#play').title = 'Frame unavailable. Try again.';
+  }
+  if (!controller.signal.aborted) schedule();
 }
 applyLayout();
+renderMath($('.batch-fit'));
 browse();
-setTimeout(refresh, 2000);
+schedule();
 """
 
 
@@ -366,39 +552,94 @@ def _label(idea):
     return idea.get("label") or idea["text"]
 
 
-def _overview(nodes, parents, best, current, frontier):
-    columns = ceil(sqrt(len(nodes) * 2))
-    width, height = columns * 36, ceil(len(nodes) / columns) * 36
-    positions = {}
-    vertices, edges = [], []
-    for index, key in enumerate(TopologicalSorter(parents).static_order()):
-        row, column = divmod(index, columns)
-        if row % 2:
-            column = columns - 1 - column
-        x, y = positions[key] = (18 + column * 36, 18 + row * 36)
+def _family_layout(graph):
+    """Place descendants near their primary parent, reserving a clear disc around every idea."""
+    parents = {
+        key: list(dict.fromkeys(p for route in idea["routes"] for p in route if p in graph))
+        for key, idea in graph.items()
+    }
+    positions, families, hues = {}, {}, {}
+    buckets = defaultdict(list)
+    spacing = 38
+    order = list(graph)
+    indices = {key: i for i, key in enumerate(order)}
+    if any(indices[p] >= indices[key] for key in order for p in parents[key]):
+        order = TopologicalSorter(parents).static_order()
+    for key in order:
+        if parents[key]:
+            parent = parents[key][0]
+            families[key] = families[parent]
+            cx, cy = positions[parent]
+        else:
+            families[key] = key
+            i = len(hues)
+            hues[key] = (210 + i * 137) % 360
+            cx, cy = 245 * sqrt(i) * cos(i * 2.4), 135 * sqrt(i) * sin(i * 2.4)
+        angle = int(sha256(key.encode()).hexdigest()[:4], 16) / 10430
+        i = 0
+        while True:
+            radius = spacing * sqrt(i)
+            x, y = round(cx + radius * 1.38 * cos(angle)), round(cy + radius * sin(angle))
+            a, b = x // spacing, y // spacing
+            if all(
+                (x - px) ** 2 + (y - py) ** 2 >= spacing**2
+                for u in range(a - 1, a + 2)
+                for v in range(b - 1, b + 2)
+                for px, py in buckets.get((u, v), ())
+            ):
+                positions[key] = (x, y)
+                buckets[a, b].append((x, y))
+                break
+            angle += 2.4
+            i += 1
+    left = min(x for x, _ in positions.values()) - 30
+    top = min(y for _, y in positions.values()) - 30
+    return {key: (x - left, y - top) for key, (x, y) in positions.items()}, families, hues
+
+
+def _overview(nodes, parents, best, current, frontier, positions, families, hues):
+    xs, ys = zip(*(positions[k] for k in nodes), strict=True)
+    width, height = max(380, max(xs) - min(xs) + 70), max(220, max(ys) - min(ys) + 70)
+    left, top = (min(xs) + max(xs) - width) // 2, (min(ys) + max(ys) - height) // 2
+    vertices, edges, labels = [], [], []
+    for key in nodes:
+        x, y = positions[key]
         for parent in parents[key]:
             px, py = positions[parent]
             edges.append(
                 f'<path class="connection" data-from="{escape(parent)}" data-to="{escape(key)}" '
-                f'd="M{px} {py} Q{(px + x) // 2 + 8} {(py + y) // 2 - 12} {x} {y}"/>'
+                f'd="M{px} {py} L{x} {y}"/>'
             )
         classes = "vertex" + (" pareto" if key in frontier else "") + (" current" if key == current else "")
-        label = f"{key} · {_label(nodes[key])} · {_metrics_line(best.get(key))}"
+        family = families[key]
+        label = f"{_label(nodes[key])} · {_metrics_line(best.get(key))}"
+        if family != key and family in nodes:
+            label += f" · From {_label(nodes[family])}"
+        else:
+            label += " · Root"
         if key in frontier:
             label += " · Pareto"
+        style = f' style="--family:hsl({hues[family]} 63% 68%)"'
         vertices.append(
             f'<circle class="{classes}" data-vertex="{escape(key)}" cx="{x}" cy="{y}" '
-            f'r="{12 if key in frontier else 8}" tabindex="0" role="button"><title>{escape(label)}</title></circle>'
+            f'r="{13 if key in frontier else 10}"{style} tabindex="0" role="button"><title>{escape(label)}</title></circle>'
         )
+        if family == key:
+            vertices.append(f'<circle class="root-ring" transform="translate({x} {y})" r="17"{style}/>')
+            name = " ".join(_label(nodes[key]).split()[:3])
+            labels.append(
+                f'<text class="root-name" data-root="{escape(key)}" x="{x}" data-y="{y}">{escape(name[:32])}</text>'
+            )
     return (
         '<div class="map"><div class="viewport">'
-        f'<svg id="overview" viewBox="0 0 {width} {height}" aria-label="Whole prerequisite graph">'
-        + "".join(edges + vertices)
+        f'<svg id="overview" viewBox="{left} {top} {width} {height}" aria-label="Whole prerequisite graph">'
+        + "".join(edges + vertices + labels)
         + '</svg></div><span id="caption"></span></div>'
     )
 
 
-def _browser(nodes, counts, best, current, frontier):
+def _browser(nodes, counts, best, current, frontier, graph):
+    positions, families, hues = _family_layout(graph)
     children = defaultdict(dict)
     parents_by_node = {key: {} for key in nodes}
     routes = defaultdict(list)
@@ -423,13 +664,20 @@ def _browser(nodes, counts, best, current, frontier):
                 f"<details><summary>Leads to {len(children[key])} ideas</summary>{' '.join(children[key].values())}</details>"
             )
         cards.append(
-            f'<button data-card="{escape(key)}" class="{"current" if key == current else ""}" hidden>'
+            f'<button data-card="{escape(key)}" data-family="{escape(families[key])}" class="{"current" if key == current else ""}" hidden>'
             f"<strong>{escape(_label(nodes[key]))}</strong>{' · Pareto' if key in frontier else ''}"
             f"<small>{escape(key)} · {counts[key]} equations</small>"
             f"<small>{_metrics_line(best.get(key))}</small></button>"
         )
+    sizes = Counter(families[k] for k in nodes)
+    options = "".join(
+        f'<option value="{escape(k)}">{escape(_label(nodes[k]))} ({sizes[k]})</option>'
+        for k in hues
+        if k in nodes
+    )
     controls = (
         '<div class="bar"><input type="search" id="ideas" aria-label="Find ideas" placeholder="Search ideas or IDs">'
+        f'<select id="family" aria-label="Founding idea"><option value="">All families</option>{options}</select>'
         f'<strong class="key">● {len(frontier)} Pareto</strong><button id="view">Browse cards</button>'
         '<button data-zoom="2" aria-label="Zoom in">+</button><button data-zoom=".5" aria-label="Zoom out">−</button>'
         '<button id="back">‹ Previous ideas</button><span id="range" aria-live="polite"></span>'
@@ -437,8 +685,8 @@ def _browser(nodes, counts, best, current, frontier):
         + (f'<button data-jump="{escape(current)}">Latest probe</button>' if current in nodes else "")
         + "</div>"
     )
-    graph = _overview(nodes, parents_by_node, best, current, frontier)
-    return controls, graph + '<div class="cards" hidden>' + "".join(cards) + "</div>", links
+    overview = _overview(nodes, parents_by_node, best, current, frontier, positions, families, hues)
+    return controls, overview + '<div class="cards" hidden>' + "".join(cards) + "</div>", links
 
 
 def _graph(nodes, counts, best, current, frontier):
@@ -679,21 +927,29 @@ def _pareto_figure(wave, charts=None, theme="dark"):
     )
     reference = charts or {}
     edgar = reference.get("edgar_mse")
-    references = {}
+    references, colors = {}, {}
     for label, x, y, symbol, color, size in (
         (
             "double Gaussian",
             reference.get("double_gaussian_complexity"),
             baseline,
             "diamond",
-            "#2f6f9f",
+            "#965500" if light else "#ffc857",
             15,
         ),
-        ("EDGAR paper model", reference.get("edgar_complexity"), edgar, "star", "#c2413b", 19),
+        (
+            "EDGAR paper model",
+            reference.get("edgar_complexity"),
+            edgar,
+            "star",
+            "#bc354c" if light else "#ff8294",
+            19,
+        ),
     ):
         if y is None:
             continue
         references[label] = float(y)
+        colors[label] = color
         if x is not None:
             traces.append(
                 {
@@ -707,12 +963,13 @@ def _pareto_figure(wave, charts=None, theme="dark"):
         "title": f"MSE from {floor:.3f} to {cap:.2f}, perfect at the top",
         "range": [cap, floor],
         "references": references,
+        "colors": colors,
         "traces": traces,
     }
 
 
 CHART_SCRIPT = """
-const {traces, grid, range, references} = JSON.parse(document.querySelector('#data').textContent);
+const {traces, grid, range, references, colors} = JSON.parse(document.querySelector('#data').textContent);
 const svg = document.querySelector('#pareto');
 const rows = Array.from(document.querySelectorAll('.fit'));
 const dots = new Map(), hidden = new Set();
@@ -730,8 +987,15 @@ function update() {
     row.classList.toggle('dim', !!selected && keys.includes(selected) && !active);
   });
   const item = grid.rows[keys.indexOf(selected)];
-  document.querySelector('#formula').textContent = selected ?
-    (item?.equation || selected) + (item ? '' : ' · No saved neuron curves') : 'Select a frontier point or a row to compare fits.';
+  const formula = document.querySelector('#formula');
+  if (selected) {
+    const paper = 'b+a1*exp(-0.5*(abs(d1)/s1)**p1)+a2*exp(-0.5*(abs(d2)/s2)**p2)';
+    if (selected === 'EDGAR paper model') {
+      typeset(formula,paper);
+      formula.append('d₁ = wrap(θ − m), d₂ = wrap(θ − m − π − δ). Each width sᵢ uses its left value for dᵢ < 0 and its right value otherwise.');
+    } else typeset(formula,item?.equation || selected);
+    if (!item) formula.append(' · No saved neuron curves');
+  } else formula.textContent = 'Select a frontier point or a row to compare fits.';
   document.querySelector('#clear').hidden = !selected;
   if (expand) {
     expand.textContent = expanded ? 'Show largest MSE steps' : 'Show full front';
@@ -767,7 +1031,7 @@ function scatter() {
   }
   for (const [name, mse] of Object.entries(references)) {
     if (!hidden.has(name)) element('line', {x1:64,x2:right,y1:y(mse),y2:y(mse),
-      stroke:traces.find(t => t.name === name)?.marker.color || 'currentColor','stroke-dasharray':'5 4'});
+      stroke:colors[name],'stroke-dasharray':'5 4'});
   }
   for (const t of traces) {
     if (hidden.has(t.name)) continue;
@@ -815,7 +1079,7 @@ function draw(canvas, row) {
     ctx.globalAlpha = 1;
     ctx.textAlign = 'center';
     for (const v of [0,180,360]) ctx.fillText(v,x(v),120);
-    ctx.strokeStyle = row.color;
+    ctx.strokeStyle = colors[row.name] || getComputedStyle(document.body).getPropertyValue('--accent-2');
     ctx.lineWidth = 1.8;
     ctx.beginPath();
     grid.grid_x.forEach((v,i) => ctx.lineTo(x(v),y(row.curves[j][i])));
@@ -859,7 +1123,7 @@ def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark"):
     """Render a standalone comparison with one shared copy of the observed trials."""
     figure = _pareto_figure(wave, charts, theme)
     controls = "".join(
-        f'<label><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
+        f'<label style="color:{figure["colors"][name]}"><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
         for name, mse in figure["references"].items()
     )
     data = figure | {"grid": charts or {"rows": []}}
@@ -875,9 +1139,9 @@ def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark"):
         f'<section class="chart"><h2>Held-out {figure["title"]}</h2><div class="bar">{controls}</div>'
         '<svg id="pareto" aria-label="Pareto frontier"></svg>'
         f"<small>Complexity X.YYY = parameters . extra structure · {figure['traces'][0]['name']}</small></section>"
-        '<div class="bar"><button id="clear">Clear</button><code id="formula" aria-live="polite"></code></div>'
+        '<div class="bar"><button id="clear">Clear</button><div id="formula" aria-live="polite"></div></div>'
         f'{_grid_figure(charts)}</main><script type="application/json" id="data">{payload}</script>'
-        f"<script>{THEME_SCRIPT}{CHART_SCRIPT}</script></body></html>"
+        f"<script>{THEME_SCRIPT}{MATH_SCRIPT}{CHART_SCRIPT}</script></body></html>"
     )
 
 
@@ -894,7 +1158,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     catalog = {idea["node"]: idea for idea in wave.get("idea_catalog", [])} | graph
     active = wave.get("active_probe") if live else None
     if active and (idea := active.get("idea")):
-        nodes[idea["node"]] = catalog[idea["node"]] = idea
+        nodes[idea["node"]] = catalog[idea["node"]] = graph[idea["node"]] = idea
     probes = defaultdict(list)
     best = {}
     for batch, event in enumerate(episodes, 1):
@@ -925,24 +1189,29 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     bar = f'<div class="bar"><strong>{progress}</strong>'
     bar += f'<span class="pill">{escape(status.replace("_", " ")) if live else "replay"}</span>'
     if wave and catalog:
-        for target, label in ((0, "Start"), (index - 1, "Previous"), (index + 1, "Next")):
-            if 0 <= target <= total and target != index:
-                bar += f'<a href="?step={target}">{label}</a>'
+        start = "disabled" if index == 0 else ""
+        end = "disabled" if index == total else ""
         bar += (
+            f'<button data-seek="0" aria-label="Beginning" {start}>⏮</button>'
+            f'<button data-seek="{index - 1}" aria-label="Previous batch" {start}>◀</button>'
+            f'<button id="play" {"" if total else "disabled"}>▶ Play</button>'
+            f'<button data-seek="{index + 1}" aria-label="Next batch" {end}>▶</button>'
             f'<input id="step" aria-label="Replay batch" type="range" min="0" max="{total}" value="{index}">'
-            f'<a class="{"active" if live else ""}" href="/">Live / latest</a>'
+            '<select id="speed" aria-label="Playback speed"><option value="0.5">½×</option>'
+            '<option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>'
+            '<button data-seek="live">Live / latest</button>'
         )
-    large = len(nodes) > GRAPH_LIMIT
+    large = len(graph) > GRAPH_LIMIT
     if nodes and not large:
         bar += '<button type="button" data-reset>Reset layout</button>'
     if current in catalog or current:
         label = escape(_label(catalog[current]) if current in catalog else selected.get("label", "New idea"))
-        lead = f"Running batch {active['batch']}" if active else "Latest probe"
+        lead = f"Running batch {active['batch']}" if active else "Latest probe" if live else "Probe"
         focus = f"{lead}: <strong>{label}</strong> · {_mode(selected)}"
         if selected.get("error"):
             focus += f" · {escape(selected['error'])}"
     else:
-        focus = "Waiting for the first batch."
+        focus = "Starting ideas" if total and not index else "Waiting for the first batch."
     content = f"<p>{focus}</p>"
     if nodes:
         shortlist = wave.get("shortlist", {}) if final else {}
@@ -950,7 +1219,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
         frontier = {row["node"] for row in front} & nodes.keys()
         links = {}
         if large:
-            controls, graph, links = _browser(nodes, counts, best, current, frontier)
+            controls, graph, links = _browser(nodes, counts, best, current, frontier, graph)
             content += controls
         else:
             graph = _graph(nodes, counts, best, current, frontier)
@@ -968,6 +1237,20 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
             for node, idea in nodes.items()
         )
         content += f'<section class="{"browser" if large else "graph-shell"}">{graph}{inspectors}</section>'
+        if not live:
+            fits = [
+                c
+                for c in selected.get("candidates", [])
+                if c.get("status") == "fitted"
+                and _equation(c)
+                and (c.get("metrics") or {}).get("score") is not None
+            ]
+            if fits:
+                fit = min(fits, key=lambda c: c["metrics"]["score"])
+                content += (
+                    f'<div class="batch-fit">Batch best · {_metrics_line(fit["metrics"])}'
+                    f"<code>{escape(_equation(fit))}</code></div>"
+                )
         if not large:
             content += "<small>Click a node for probes and equations · Drag to move · AND requires every parent fit</small>"
     replay_note = wave.get("replay_note")
@@ -983,7 +1266,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>Knowledge frontier</title><style>{STYLE}</style></head><body class="{theme}">{main}'
-        f"<script>{SCRIPT}</script><script>{THEME_SCRIPT}</script></body></html>"
+        f"<script>{MATH_SCRIPT}{SCRIPT}</script><script>{THEME_SCRIPT}</script></body></html>"
     )
 
 
@@ -995,6 +1278,9 @@ def serve(args):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, content, content_type, cache="no-store"):
             self.send_response(200)
+            if "gzip" in self.headers.get("Accept-Encoding", ""):
+                content = gzip.compress(content, compresslevel=1)
+                self.send_header("Content-Encoding", "gzip")
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(content)))
             self.send_header("Cache-Control", cache)
@@ -1016,6 +1302,10 @@ def serve(args):
                 with path.open("rb") as stream:
                     stat = os.fstat(stream.fileno())
                     snapshot = f"{stat.st_ino}-{stat.st_mtime_ns}"
+                    if "fragment" in query and step is None and query.get("since") == [snapshot]:
+                        self.send_response(204)
+                        self.end_headers()
+                        return
                     wave = json.load(stream)
             except FileNotFoundError:
                 wave, snapshot = {}, "waiting"

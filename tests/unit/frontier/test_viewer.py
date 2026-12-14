@@ -1,6 +1,39 @@
 from edgar_study.frontier.viewer import render
 
 
+def test_replay_keeps_the_family_map_and_positions_from_the_first_batch():
+    import re
+
+    graph = [{"node": "seed", "text": "Original", "routes": []}]
+    graph.extend(
+        {"node": str(i), "text": f"Child {i}", "introduced_at": i, "routes": [["seed"]]} for i in range(1, 24)
+    )
+    wave = {"graph": graph, "episodes": [{"node": str(i)} for i in range(1, 24)]}
+    start = render(wave, 1)
+    assert 'id="overview"' in start and 'id="play"' in start and 'id="speed"' in start
+    assert 'data-vertex="2"' not in start
+    points = re.findall(r'cx="(\d+)" cy="(\d+)"', render(wave))
+    assert re.findall(r'cx="(\d+)" cy="(\d+)"', start) == points[:2]
+    assert len({x for x, _ in points}) > 10
+
+
+def test_gaussian_reference_is_distinct_from_fitted_points():
+    from edgar_study.frontier.viewer import _pareto_figure
+
+    for theme in ("dark", "light"):
+        traces = _pareto_figure(_chart_wave(), _chart_grid(), theme)["traces"]
+        colors = {t["name"]: t["marker"]["color"] for t in traces}
+        assert colors["double Gaussian"] not in {colors["2 fitted equations"], colors["EDGAR paper model"]}
+
+
+def test_replay_exposes_the_best_scored_fit_for_the_current_batch_only():
+    wave = _chart_wave()
+    wave["graph"] = [{"node": "idea-1", "text": "Kernel", "routes": []}]
+    assert "Batch best" not in render(wave, 0)
+    preview = render(wave, 1).split("Batch best", 1)[1].split("</code>", 1)[0]
+    assert "b + a*exp" in preview and "MSE 2.5" in preview
+
+
 def test_large_frontier_has_searchable_cards_and_exact_route_links():
     graph = [{"node": str(i), "text": f"Idea {i}", "routes": []} for i in range(40)]
     graph[-1]["routes"] = [["0", "1"], ["2"]]
