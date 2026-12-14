@@ -1,0 +1,13 @@
+[
+  {
+    "node": "edgar-peaky",
+    "branch": "peak tips",
+    "mechanism": "shape",
+    "label": "EDGAR peaky asymmetric double Gaussian",
+    "text": "Give each lobe a left and a right width that switch at the peak, and its own peakiness exponent, as in EDGAR's 11-parameter winning tuning model; keep the second lobe offset from the antipode free.",
+    "routes": [],
+    "lane": "root",
+    "equation": "b + a1*exp(-0.5*(abs(wrap(theta-m))/(wl1+(wr1-wl1)*(wrap(theta-m)>0)))**p1) + a2*exp(-0.5*(abs(wrap(theta-m-pi-off))/(wl2+(wr2-wl2)*(wrap(theta-m-pi-off)>0)))**p2)",
+    "initial": {"b": 1.0, "a1": 2.0, "a2": 1.0, "m": 1.0, "off": 0.0, "wl1": 0.4, "wr1": 0.6, "p1": 2.0, "wl2": 0.4, "wr2": 0.6, "p2": 2.0}
+  }
+]

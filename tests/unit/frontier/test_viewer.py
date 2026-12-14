@@ -1,6 +1,47 @@
 from edgar_study.frontier.viewer import render
 
 
+def test_large_frontier_has_searchable_cards_and_exact_route_links():
+    graph = [{"node": str(i), "text": f"Idea {i}", "routes": []} for i in range(40)]
+    graph[-1]["routes"] = [["0", "1"], ["2"]]
+    page = render({"graph": graph})
+    assert 'type="search"' in page
+    assert 'class="graph"' not in page
+    assert page.count('data-card="') == 40
+    assert 'data-jump="39"' in page
+    assert 'data-jump="0">Idea 0</button> AND ' in page
+
+
+def test_whole_map_has_a_distinct_position_for_every_idea_and_marks_frontier_probes():
+    import re
+
+    wave = _chart_wave()
+    wave["graph"] = [
+        {"node": f"idea-{i}", "text": str(i), "routes": [[f"idea-{i - 1}"]] if i else []} for i in range(1000)
+    ]
+    page = render(wave)
+    assert len(set(re.findall(r'cx="(\d+)" cy="(\d+)"', page))) == 1000
+    assert 'class="vertex pareto current" data-vertex="idea-1"' in page
+    assert page.count('class="vertex pareto') == 1
+    assert 'class="vertex pareto' not in render(wave, 0)
+
+
+def test_front_points_use_equation_identity_and_grid_data_is_shared():
+    from edgar_study.frontier.viewer import _pareto_figure, render_charts
+
+    grid = _chart_grid()
+    grid["rows"][0]["equation"] = "b + a*cos(theta)"
+    grid["observed"][0]["y"][0] = 123.456789
+    grid["rows"] *= 8
+    figure = _pareto_figure(_chart_wave(), grid)
+    front = next(trace for trace in figure["traces"] if trace.get("mode") == "lines+markers")
+    assert front["customdata"][0] == "b + a*cos(theta)"
+    page = render_charts(_chart_wave(), grid)
+    assert page.count("123.456789") == 1
+    assert 'data-baseline="double Gaussian"' in page
+    assert 'data-baseline="EDGAR paper model"' in page
+
+
 def test_replay_shows_alternative_routes_without_node_status_labels():
     wave = {
         "status": "complete",
@@ -189,3 +230,111 @@ def test_growing_replay_shows_ideas_and_all_their_probes_only_when_available():
     assert "Batch 2" in latest and "Batch 3" in latest
     assert "cos(2*theta)" in latest
     assert 'marker-end="url(#arrow)"' in latest
+
+
+def _chart_wave():
+    return {
+        "baseline_exploration": {"mse": 2.86, "score": 28.65, "parameters": 5},
+        "episodes": [
+            {
+                "node": "idea-1",
+                "candidates": [
+                    {
+                        "status": "fitted",
+                        "proposal": {
+                            "equation": "b + a*exp(-0.5*(wrap(theta-m)/s)**2)",
+                            "initial": {"b": 1, "a": 1, "m": 1, "s": 0.5},
+                        },
+                        "metrics": {"mse": 2.5, "parameters": 4, "score": 25.04},
+                    },
+                    {
+                        "status": "fitted",
+                        "proposal": {"equation": "b + a*cos(theta)", "initial": {"b": 1, "a": 1}},
+                        "metrics": {"mse": 2.8, "parameters": 2, "score": 28.02},
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def _chart_grid():
+    return {
+        "neurons": [11, 22, 33, 44, 55],
+        "grid_x": [0, 90, 180],
+        "observed": [{"x": [0, 90, 180], "y": [1, 2, 1]} for _ in range(5)],
+        "rows": [
+            {
+                "name": "a row",
+                "mse": 2.5,
+                "color": "#c2413b",
+                "curves": [[1, 2, 1] for _ in range(5)],
+            }
+        ],
+        "edgar_mse": 2.8381,
+        "edgar_complexity": 11.744,
+        "double_gaussian_complexity": 5.5,
+    }
+
+
+def test_the_charts_tab_shows_the_pareto_scatter_first_and_then_the_neuron_grid():
+    from edgar_study.frontier.viewer import render_charts
+
+    page = render_charts(_chart_wave(), _chart_grid())
+    assert page.index("perfect at the top") < page.index("Neuron grid")
+    assert "a row" in page and "Neuron 22" in page
+    assert "double Gaussian 2.8600" in page and "EDGAR paper model 2.8381" in page
+    assert 'href="/charts"' in page and 'href="/"' in page
+    assert "<script src=" not in page and "fetch(" not in page
+
+
+def test_the_charts_tab_explains_a_missing_neuron_grid():
+    from edgar_study.frontier.viewer import render_charts
+
+    page = render_charts(_chart_wave())
+    assert "perfect at the top" in page
+    assert "Neuron grid not built yet" in page
+
+
+def test_the_frontier_page_links_to_the_charts_tab():
+    page = render({})
+    assert 'href="/charts"' in page and ">Charts<" in page
+
+
+def test_the_pareto_chart_clamps_the_mse_axis_and_marks_equations_outside_it():
+    from edgar_study.frontier.viewer import _pareto_figure
+
+    wave = _chart_wave()
+    wave["episodes"][0]["candidates"].append(
+        {
+            "status": "fitted",
+            "proposal": {"equation": "a*theta + b", "initial": {"a": 1, "b": 1}},
+            "metrics": {"mse": 9.5, "parameters": 2, "score": 95.02},
+        }
+    )
+    figure = _pareto_figure(wave, _chart_grid())
+    bottom, top = figure["range"]
+    assert bottom == 2.88 and top < bottom
+    assert any(trace["marker"].get("symbol") == "triangle-up" for trace in figure["traces"])
+    assert "perfect at the top" in figure["title"]
+
+
+def test_light_mode_switches_the_page_class_and_the_button():
+    from edgar_study.frontier.viewer import render_charts
+
+    frontier = render({}, theme="light")
+    charts = render_charts(_chart_wave(), _chart_grid(), theme="light")
+    for page in (frontier, charts):
+        assert 'class="light"' in page
+        assert "Dark mode" in page and 'data-theme-toggle="dark"' in page
+    assert "#f5f7fa" in charts
+
+
+def test_the_pareto_chart_marks_the_gaussian_and_edgar_references():
+    from edgar_study.frontier.viewer import _pareto_figure
+
+    figure = _pareto_figure(_chart_wave(), _chart_grid())
+    markers = {trace["name"]: trace["marker"] for trace in figure["traces"]}
+    assert markers["double Gaussian"]["symbol"] == "diamond"
+    assert markers["EDGAR paper model"]["symbol"] == "star"
+    assert markers["EDGAR paper model"]["size"] > markers["double Gaussian"]["size"]
