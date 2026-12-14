@@ -36,11 +36,20 @@ def complexity(text, params):
     return params + min(share, 0.999)
 
 
-def fitted_rows(episodes):
-    """Distinct fitted equations, in discovery order, with one-based probe coordinates."""
+def probes(wave, step=None):
+    """Enumerate actual batches after the batch-zero seed refits, if any."""
+    for i, seed in enumerate(wave.get("config", {}).get("seed_ideas", []), 1):
+        metrics = wave["seed_metrics"][seed["node"]]
+        candidate = dict(proposal=seed, status="fitted", metrics=metrics)
+        yield 0, dict(node=seed["node"], seed_index=i, candidates=[candidate])
+    yield from enumerate(wave.get("episodes", [])[:step], 1)
+
+
+def fitted_rows(wave, step=None):
+    """Distinct fitted equations, in discovery order, with zero reserved for refitted seeds."""
     seen = set()
-    for batch, event in enumerate(episodes, 1):
-        for i, candidate in enumerate(event.get("candidates", []), 1):
+    for batch, event in probes(wave, step):
+        for i, candidate in enumerate(event.get("candidates", []), event.get("seed_index", 1)):
             if candidate.get("status") != "fitted":
                 continue
             proposal = candidate.get("proposal") or {}

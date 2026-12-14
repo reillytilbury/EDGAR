@@ -1,0 +1,1 @@
+Run HY4 and Muse Ember through one frontier command. Refit Pareto roots from a run, restore settings on resume, and choose bounded LM, Adam or symbfitrs with training-only bounds and signed angular wrapping.

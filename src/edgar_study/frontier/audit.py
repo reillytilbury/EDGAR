@@ -11,7 +11,7 @@ from edgar_study.frontier.seed import BASELINE_ID
 def seeds(wave):
     """Start each frontier equation as an independent root with its own initial values."""
     graph = {row["node"]: row for row in wave["graph"]}
-    for i, row in enumerate(pareto_front(fitted_rows(wave["episodes"])), 1):
+    for i, row in enumerate(pareto_front(fitted_rows(wave)), 1):
         idea = graph[row["node"]]
         yield {
             "node": f"seed-P{i}",
@@ -44,11 +44,12 @@ def audit(wave):
     """
     baseline = wave["baseline_exploration"]
     scores = {BASELINE_ID: baseline["score"]}
+    scores.update({node: m["score"] for node, m in wave.get("seed_metrics", {}).items()})
     modes = defaultdict(Counter)
     batches = defaultdict(list)
-    for row in fitted_rows(wave["episodes"]):
+    for row in fitted_rows(wave):
         batches[row["probe"][0]].append(row)
-    front, draws = [], []
+    front, draws = pareto_front(batches[0]), []
     for step, event in enumerate(wave["episodes"], 1):
         rows = batches[step]
         front = pareto_front(front + rows)

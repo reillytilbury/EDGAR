@@ -404,6 +404,46 @@ def choices(result):
     return [(e["kind"], e["node"], e["parents"], e["mode"], e["lane"]) for e in result["episodes"]]
 
 
+def test_seed_refits_are_roots_and_replay_before_the_first_guided_draw(tmp_path):
+    seed = dict(node="seed-P1", text="One peak", equation="b+a*sin(theta)", initial={"a": 1, "b": 2})
+    options = dict(seed_ideas=[seed], fitter="symbfitrs", rank_bias=3, complexity_score=True, batches=2)
+    with pytest.raises(InterruptedError):
+        explore(tmp_path, interrupt_at=2, **options)
+    partial = json.loads((tmp_path / "wave.json").read_text())
+    assert partial["graph"][1]["introduced_at"] == 0
+    assert partial["episodes"][0]["eligible_parents"] == ["double_gaussian", "seed-P1"]
+    assert partial["seed_metrics"]["seed-P1"]["mse"] < 1
+    from edgar_study.frontier.viewer import curve
+
+    assert "b+a*sin(theta)" in render(partial, step=0)
+    assert "First exploration neuron" in curve(partial, "0-1")["label"]
+    result, _ = explore(tmp_path, resume=True, **options)
+    assert result["shortlist"]["seed-P1"]["parents"] == []
+    assert result["seed_metrics"] == partial["seed_metrics"]
+    assert result["episodes"][0] == partial["episodes"][0]
+    assert "paper_score" in result["confirmation_baseline"]
+    with pytest.raises(ValueError, match="configuration"):
+        explore(tmp_path, resume=True, **{**options, "seed_ideas": [dict(seed, text="Changed")]})
+
+
+def test_muse_defaults_resume_and_seed_snapshot(tmp_path):
+    from edgar_study.frontier.runner import settings
+
+    source = tmp_path / "seeds.json"
+    source.write_text(
+        json.dumps([dict(node="seed-P1", text="Peak", equation="a*cos(theta)", initial={"a": 2})])
+    )
+    options = settings(SimpleNamespace(provider="muse", seed_ideas=source, starts=10, rank_bias=3))
+    assert options["model"] == "muse-ember-1.1"
+    assert options["fitter"] == "symbfitrs" and options["fit_budget_ms"] == 5
+    assert options["seed_ideas"][0]["node"] == "seed-P1"
+    source.unlink()
+    assert settings(SimpleNamespace(), options) == options
+    with pytest.raises(SystemExit, match="same"):
+        settings(SimpleNamespace(starts=3), options)
+    assert settings(SimpleNamespace())["fitter"] == "lm-bounded"
+
+
 def outcomes(result):
     return (
         choices(result),

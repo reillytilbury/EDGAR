@@ -76,6 +76,8 @@ def fit_training(
     warm=None,
     start=None,
     fitter="lm-bounded",
+    equation=None,
+    budget_ms=5.0,
     adam=None,
     relative_step=RELATIVE_STEP,
     prune_after=PRUNE_AFTER,
@@ -90,7 +92,7 @@ def fit_training(
     the last jittered start, so the other starts are the same ones a cold fit with one fewer start would
     use. It is ignored when only one start is allowed.
 
-    `fitter` is `lm-bounded` (default) or `adam`; `adam` takes `max_iter` as its step cap and the options
+    `symbfitrs` fits each start within `budget_ms`; `adam` takes `max_iter` as its step cap and the options
     in `adam` (`learning_rate`, `patience`, `tolerance`) for early stopping.
 
     `start` (cells, parameters), when given, is used in place of the estimator's start, so a caller can
@@ -107,13 +109,17 @@ def fit_training(
         if warm.shape != start.shape:
             raise ValueError(f"Warm start has shape {warm.shape}, expected {start.shape}.")
         candidates[-1] = warm
+    if fitter == "symbfitrs":
+        from edgar_study.frontier import symbfit
+
+        return symbfit.fit(model, equation, xt, yt, candidates, budget_ms)
     band = fitting.response_band(yt) if guard else None
     if fitter == "adam":
         return fitting.fit_adam_from_starts(
             model, candidates, xt, yt, max_steps=max_iter, band=band, **(adam or {})
         ).params
     if fitter != "lm-bounded":
-        raise ValueError(f"Unknown fitter {fitter!r}: choose lm-bounded or adam.")
+        raise ValueError(f"Unknown fitter {fitter!r}: choose lm-bounded, adam or symbfitrs.")
     if prune_after is not None:
         return fitting.fit_pruned(
             model,
@@ -130,23 +136,14 @@ def fit_training(
     ).params
 
 
-def fit_model(model, estimator, cohort, max_iter, *, starts=STARTS, seed=0, warm=None):
+def fit_model(model, estimator, cohort, max_iter, *, fitter="lm-bounded", **options):
     """Fit `model` to every cell's training trials under `fit_training`; score on held-out trials."""
     x, y = cohort
     train, held = split_trials(x)
     xt, yt = np.asarray(x)[:, train], np.asarray(y)[:, train]
-    params = jnp.asarray(
-        fit_training(
-            model,
-            estimator,
-            xt,
-            yt,
-            min(max_iter, fitting.LM_ITERATIONS),
-            starts=starts,
-            seed=seed,
-            warm=warm,
-        )
-    )
+    if fitter == "lm-bounded":
+        max_iter = min(max_iter, fitting.LM_ITERATIONS)
+    params = jnp.asarray(fit_training(model, estimator, xt, yt, max_iter, fitter=fitter, **options))
     count = int(params.shape[1])
 
     def error(angles, responses):
@@ -188,7 +185,7 @@ def fit_equation(equation, cohort, max_iter, **options):
     """Fit a compiled equation under the shared protocol; parameters come back in its declared order."""
     model, estimator = canonical(equation)
     warm = _in_canonical_order(equation, options.pop("warm", None))
-    result = fit_model(model, estimator, cohort, max_iter, warm=warm, **options)
+    result = fit_model(model, estimator, cohort, max_iter, equation=equation, warm=warm, **options)
     return result._replace(params=_in_declared_order(equation, result.params))
 
 
@@ -196,7 +193,14 @@ def fit_equation_training(equation, xt, yt, max_iter, *, warm=None, **options):
     """`fit_training` for a compiled equation; `warm` and the result are in its declared order."""
     model, estimator = canonical(equation)
     params = fit_training(
-        model, estimator, xt, yt, max_iter, warm=_in_canonical_order(equation, warm), **options
+        model,
+        estimator,
+        xt,
+        yt,
+        max_iter,
+        equation=equation,
+        warm=_in_canonical_order(equation, warm),
+        **options,
     )
     return _in_declared_order(equation, np.asarray(params))
 

@@ -258,6 +258,7 @@ dependencies = [
     { name = "pillow" },
     { name = "python-dotenv" },
     { name = "scipy" },
+    { name = "symbfitrs" },
     { name = "timeout-decorator" },
     { name = "tqdm" },
 ]
@@ -286,6 +287,7 @@ requires-dist = [
     { name = "pillow", specifier = "==11.2.1" },
     { name = "python-dotenv", specifier = "==1.1.0" },
     { name = "scipy", specifier = "==1.15.3" },
+    { name = "symbfitrs", specifier = "==0.3.4" },
     { name = "timeout-decorator", specifier = "==0.5.0" },
     { name = "tqdm", specifier = "==4.65.0" },
 ]
@@ -909,6 +911,22 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/a2/87/a6771e1546d97e7e041b6ae58d80074f81b7d5121207425c964ddf5cfdbd/sniffio-1.3.1.tar.gz", hash = "sha256:f4324edc670a0f49750a81b895f35c3adb843cca46f0530f79fc1babb23789dc", size = 20372, upload-time = "2024-02-25T23:20:04.057Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e9/44/75a9c9421471a6c4805dbf2356f7c181a29c1879239abab1ea2cc8f38b40/sniffio-1.3.1-py3-none-any.whl", hash = "sha256:2f6da418d1f1e0fddd844478f41680e794e6051915791a034ff65e5f100525a2", size = 10235, upload-time = "2024-02-25T23:20:01.196Z" },
+]
+
+[[package]]
+name = "symbfitrs"
+version = "0.3.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f5/8c/0fb30e33198edededdae2df35ea7b0ab7b440d9e654c9fa6cf25ac8df2d6/symbfitrs-0.3.4.tar.gz", hash = "sha256:983b4c7351bbaedeb70a964a8bf2739ed51b17300ba6c44ef08e17009749523f", size = 261348, upload-time = "2026-12-13T16:45:30.221Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e8/cc/9e33e04c64644f1ab56d242b929576a5dc4f7acc4906947b46a70c65bc98/symbfitrs-0.3.4-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:eb844e0898944678393aa0a669799478a81b8dd3ed67a2cd66fc9d38507fd30c", size = 467751, upload-time = "2026-12-13T16:45:24.497Z" },
+    { url = "https://files.pythonhosted.org/packages/46/e4/29e9c5e359e885b168c70f4b94fd4576676f26ef703ae26cdbc9f3243cda/symbfitrs-0.3.4-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:0d6ab93fe39a31711c165f66ec67d972d1b16284db4ab25fe9718e34e26a8f0d", size = 423167, upload-time = "2026-12-13T16:45:25.816Z" },
+    { url = "https://files.pythonhosted.org/packages/4a/2b/5bcdc130baee49cb750c627f97c71815fb33e4033a99af38554d2d191836/symbfitrs-0.3.4-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:8495d316ec9809f37a1bda9d5d28c312f87d4a29b292c7ad5656352ea824fbcf", size = 431116, upload-time = "2026-12-13T16:45:27.311Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/51/19d5f54f65601aff1c4605bf978c29c41831f1428fa3ead2233e81401a19/symbfitrs-0.3.4-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5a2d2871477ede4d98bf5812452ce01e8aa933e082fce31683a07be971fff967", size = 485766, upload-time = "2026-12-13T16:45:28.885Z" },
 ]
 
 [[package]]

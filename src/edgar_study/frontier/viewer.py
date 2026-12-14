@@ -14,6 +14,7 @@ from textwrap import wrap
 from urllib.parse import parse_qs, urlsplit
 
 from edgar_study.frontier.complexity import fitted_rows, pareto_front
+from edgar_study.frontier.complexity import probes as wave_probes
 from edgar_study.frontier.seed import BASE, BASE_NAMES, BASELINE_ID, baseline_node
 
 MODES = {
@@ -831,11 +832,16 @@ def curve(wave, fit):
         name = "Double Gaussian"
     else:
         batch, index = map(int, fit.split("-"))
-        if min(batch, index) < 1:
+        if batch < 0 or index < 1:
             raise ValueError("Invalid fit.")
-        candidate = wave["episodes"][batch - 1]["candidates"][index - 1]
-        proposal, metrics = candidate["proposal"], candidate["metrics"]
-        name = f"Batch {batch} · #{index}"
+        if batch:
+            candidate = wave["episodes"][batch - 1]["candidates"][index - 1]
+            proposal, metrics = candidate["proposal"], candidate["metrics"]
+            name = f"Batch {batch} · #{index}"
+        else:
+            proposal = wave["config"]["seed_ideas"][index - 1]
+            metrics = wave["seed_metrics"][proposal["node"]]
+            name = f"Seed #{index}"
     equation = compile_equation(proposal)
     if "example_parameters" in metrics:
         params, label = metrics["example_parameters"], "First exploration neuron"
@@ -864,7 +870,7 @@ def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links="")
     )
     for batch, event in probes:
         equations = []
-        for i, candidate in enumerate(event.get("candidates", []), 1):
+        for i, candidate in enumerate(event.get("candidates", []), event.get("seed_index", 1)):
             equation = _equation(candidate)
             label = f"Equation {i}"
             if candidate.get("source") == "retry":
@@ -903,9 +909,8 @@ def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links="")
             equations.append(f"<p>{escape(event['error'])}</p>")
         elif not equations:
             equations.append("<p>No equation recorded.</p>")
-        cards.append(
-            f'<div class="probe"><strong>Batch {batch} · {_mode(event)}</strong>{"".join(equations)}</div>'
-        )
+        title = f"Batch {batch} · {_mode(event)}" if batch else "Refitted starting equation"
+        cards.append(f'<div class="probe"><strong>{title}</strong>{"".join(equations)}</div>')
     if reference and not any(
         reference["equation"] == _equation(c) for _, e in probes for c in e.get("candidates", [])
     ):
@@ -949,7 +954,7 @@ def _pareto_summary(front):
 
 def _pareto_figure(wave, charts=None, theme="dark"):
     """MSE against complexity for every fitted equation, with the Pareto frontier and baselines."""
-    rows = list(fitted_rows(wave.get("episodes", [])))
+    rows = list(fitted_rows(wave))
     front = pareto_front(rows)
     values = [row["mse"] for row in rows]
     baseline = (wave.get("baseline_exploration") or {}).get("mse", (charts or {}).get("double_gaussian_mse"))
@@ -1356,7 +1361,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
         nodes[idea["node"]] = catalog[idea["node"]] = graph[idea["node"]] = idea
     probes = defaultdict(list)
     best = {}
-    for batch, event in enumerate(episodes, 1):
+    for batch, event in wave_probes(wave, index):
         node = event["node"]
         probes[node].append((batch, event))
         for candidate in event.get("candidates", []):
@@ -1373,6 +1378,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
         for candidate in event.get("candidates", [])
         if candidate.get("status") in {"fitted", "fit_failed"} and _equation(candidate)
     )
+    counts.update(wave.get("seed_metrics", {}).keys())
     if nodes.get(BASELINE_ID, {}).get("equation"):
         counts[BASELINE_ID] = 1
         if wave.get("baseline_exploration"):
@@ -1410,7 +1416,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     content = f"<p>{focus}</p>"
     if nodes:
         shortlist = wave.get("shortlist", {}) if final else {}
-        front = pareto_front(fitted_rows(episodes))
+        front = pareto_front(fitted_rows(wave, index))
         frontier = defaultdict(list)
         ranks = {}
         buttons = []

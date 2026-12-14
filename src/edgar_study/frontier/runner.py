@@ -1,18 +1,18 @@
-"""Run a score-blind HY4 frontier wave and confirm a frozen shortlist."""
+"""Run a frontier search and confirm a frozen shortlist."""
 
 import asyncio
 import fcntl
 import json
 import logging
 from collections import Counter
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from functools import cache, partial
+from math import inf
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from edgar_study import fitting
 from edgar_study.datasets import DISCOVERY_PARTITION_SEED, discovery_partition, load_dataset, prepare
 from edgar_study.frontier.agent import FRESH, PATIENCE, check_proposal, check_report, converse
 from edgar_study.frontier.complexity import complexity
@@ -33,11 +33,54 @@ from edgar_study.frontier.protocol import STARTS, solve
 from edgar_study.frontier.replies import InvalidReply, decode, decode_json, equation_list
 from edgar_study.frontier.seed import BASE, BASE_NAMES, BASE_PROBES, BASELINE_ID, baseline_node
 from edgar_study.frontier.warm import Parent, declared_probes, warm_start
-from edgar_study.go_client import GoClient, Ledger, fetch_models, is_free, load_key
+from edgar_study.go_client import ChatClient, Ledger, fetch_models, is_free, load_key
 from edgar_study.upstream import MSE_SCALE, PENALTY, import_upstream
 
 MODEL = "hy4-flash-free"
+MUSE_MODEL = "muse-ember-1.1"
 log = logging.getLogger(__name__)
+
+
+def _idea(row, lane="frontier"):
+    return Idea(
+        row["node"],
+        row.get("branch", "frontier"),
+        row.get("mechanism", ""),
+        row["text"],
+        tuple(map(tuple, row.get("routes", ()))),
+        row.get("lane", lane),
+        row.get("label", ""),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class Search:
+    batches: int = 6
+    waves: int = 1
+    k: int = 4
+    seed: int = 0
+    starts: int = STARTS
+    patience: int = PATIENCE
+    temperature: float | None = None
+    rank_bias: float | None = None
+    new_probability: float = 0.8
+    complexity_score: bool = False
+    fitter: str = "lm-bounded"
+    fit_budget_ms: float = 5.0
+
+    def __post_init__(self):
+        if min(self.batches, self.k, self.waves, self.starts) < 1 or min(self.seed, self.patience) < 0:
+            raise ValueError(
+                "Use positive waves, batches, K and starts, and a nonnegative seed and patience."
+            )
+        if not 0 <= self.new_probability <= 1:
+            raise ValueError("New-idea probability must be between zero and one.")
+        if self.temperature is not None and not 0 < self.temperature < inf:
+            raise ValueError("Temperature must be positive.")
+        if self.rank_bias is not None and (self.temperature is not None or not 0 <= self.rank_bias < inf):
+            raise ValueError("Rank bias must be zero or more and cannot be combined with a temperature.")
+        if self.fitter not in ("lm-bounded", "adam", "symbfitrs") or not 0 < self.fit_budget_ms < inf:
+            raise ValueError("Choose a known fitter and positive fit budget.")
 
 
 def _write(path, data):
@@ -54,19 +97,11 @@ async def execute(
     output,
     *,
     ideas=None,
-    batches=6,
-    k=4,
-    seed=0,
     max_iter=2000,
     final=None,
-    waves=1,
     resume=False,
-    new_probability=0.8,
-    starts=STARTS,
-    patience=PATIENCE,
-    temperature=None,
-    rank_bias=None,
-    complexity_score=False,
+    seed_ideas=(),
+    **options,
 ):
     """Explore rolling waves, then confirm a frozen shortlist; optionally select and test once.
 
@@ -77,20 +112,16 @@ async def execute(
     exploration score (the temperature by score gap, the rank bias by rank alone) and each idea's reference
     becomes its best-scoring equation. The model never sees a score.
     """
+    search = Search(**options)
+    k, patience = search.k, search.patience
     discovery = ideas is None
-    ideas = () if discovery else ideas
+    if seed_ideas and not discovery:
+        raise ValueError("Use either a catalog or generated search with seeds.")
+    ideas = tuple(_idea(row, "root") for row in seed_ideas) if discovery else ideas
     validate_graph(ideas)
-    if not 0 <= new_probability <= 1:
-        raise ValueError("New-idea probability must be between zero and one.")
-    if min(batches, k, waves, starts) < 1:
-        raise ValueError("Wave count, batch count, equations per batch and starts must be positive.")
-    if patience < 0:
-        raise ValueError("Patience must be zero or more follow-up turns.")
-    if temperature is not None and not temperature > 0:
-        raise ValueError("Temperature must be positive.")
-    if rank_bias is not None and (temperature is not None or not rank_bias >= 0):
-        raise ValueError("Rank bias must be zero or more and cannot be combined with a temperature.")
-    guided = temperature is not None or rank_bias is not None
+    if discovery and any(i.routes or i.node.startswith("idea-") for i in ideas):
+        raise ValueError("Seeds must be independent roots outside the generated idea- namespace.")
+    guided = search.temperature is not None or search.rank_bias is not None
     output.mkdir(parents=True, exist_ok=True)
     path = output / "wave.json"
     if path.exists() and not resume:
@@ -100,49 +131,35 @@ async def execute(
     lineage = {}
     history: dict[str, list[bool]] = {}
     tried: dict[str, list[str]] = {}
-    rng = np.random.default_rng(seed)
-    born = set()
+    rng = np.random.default_rng(search.seed)
+    born = set(nodes) if discovery else set()
     wave: dict[str, Any] = {
         "version": 4,
-        "seed": seed,
-        "fit_protocol": "warm_multistart_v3",
+        "seed": search.seed,
+        "fit_protocol": "warm_multistart_v3" if search.fitter == "lm-bounded" else "train_only_v4",
         "idea_source": "generated" if discovery else "catalog",
         "idea_catalog": [asdict(i) for i in ideas],
-        "graph": [baseline_node()],
-        "planned_batches": batches * waves,
+        "graph": [baseline_node(), *({**asdict(i), "introduced_at": 0} for i in ideas if discovery)],
+        "planned_batches": search.batches * search.waves,
         "episodes": [],
         "confirmation": [],
         "status": "exploring",
     }
-    config = {
-        "batches": batches,
-        "waves": waves,
-        "k": k,
-        "max_iter": max_iter,
-        "starts": starts,
-        "patience": patience,
-        "finalize": final is not None,
-    }
-    if discovery:
-        config["new_probability"] = new_probability
-    if temperature is not None:
-        config["temperature"] = temperature
-    if rank_bias is not None:
-        config["rank_bias"] = rank_bias
-    if complexity_score:
-        config["complexity_score"] = True
+    config = {**asdict(search), "max_iter": max_iter, "finalize": final is not None}
+    if seed_ideas:
+        config["seed_ideas"] = list(seed_ideas)
     explored: dict[str, Any] = {}
     fitted_parents: dict[tuple, tuple] = {}
 
     def next_choice(step):
         guide = None
-        if discovery and guided or rank_bias is not None:
+        if discovery and guided or search.rank_bias is not None:
             scores = {node: result["score"] for node, result in metrics.items()}
             if "score" in explored:
                 scores[BASELINE_ID] = explored["score"]
-            guide = Guide(scores, temperature, rank_bias)
+            guide = Guide(scores, search.temperature, search.rank_bias)
         if discovery:
-            return draw_generated(nodes, references, history, rng, new_probability, step, guide)
+            return draw_generated(nodes, references, history, rng, search.new_probability, step, guide)
         return draw(ideas, references, attempts, rng, depth, guide)
 
     def track_proposals(event):
@@ -162,7 +179,7 @@ async def execute(
     def adopt(node, candidate, result, parents):
         """Use the first fit by default and the best fit when ranking equations."""
         if node in references and (
-            not (guided or complexity_score) or result["score"] >= metrics[node]["score"]
+            not (guided or search.complexity_score) or result["score"] >= metrics[node]["score"]
         ):
             return
         references[node], metrics[node], lineage[node] = candidate, result, parents
@@ -173,7 +190,10 @@ async def execute(
         fields = ("version", "seed", "idea_source", "planned_batches", "fit_protocol")
         if any(saved.get(key) != json.loads(json.dumps(wave[key])) for key in fields):
             raise ValueError("Run checkpoint does not match this frontier configuration.")
-        if saved.get("config", config) != config:
+        previous = saved.get("config", config)
+        if "seed" not in previous:
+            previous = {**asdict(Search(seed=saved["seed"])), **previous}
+        if previous != config:
             raise ValueError("Run checkpoint does not match this frontier configuration.")
         if not discovery and saved["idea_catalog"] != json.loads(json.dumps(wave["idea_catalog"])):
             raise ValueError("Run checkpoint does not match the idea catalog.")
@@ -181,22 +201,16 @@ async def execute(
             return saved
         if "selection" in saved:
             raise ValueError("Cannot resume after selection has started; locked tests are one-shot.")
+        wave = saved
+
+    def replay(saved):
         for step, event in enumerate(saved["episodes"]):
             choice = next_choice(step)
             node = event["node"]
             if not choice or any(event.get(key) != choice[key] for key in choice):
                 raise ValueError("Checkpoint does not match the scheduler replay.")
             if discovery and "idea" in event:
-                value = event["idea"]
-                nodes[node] = Idea(
-                    node,
-                    value["branch"],
-                    value["mechanism"],
-                    value["text"],
-                    tuple(map(tuple, value["routes"])),
-                    value["lane"],
-                    value["label"],
-                )
+                nodes[node] = _idea(event["idea"])
                 born.add(node)
             attempts[node] += 1
             for record in event["candidates"]:
@@ -211,18 +225,18 @@ async def execute(
                     adopt(node, candidate, record["metrics"], event["parents"])
             track_proposals(event)
         if discovery:
-            replayed = {event["node"] for event in saved["episodes"]}
+            replayed = set(nodes)
             saved["graph"] = [
                 row for row in saved["graph"] if row["node"] == BASELINE_ID or row["node"] in replayed
             ]
             saved["idea_catalog"] = [row for row in saved["idea_catalog"] if row["node"] in replayed]
-        wave = saved
-        wave.pop("active_probe", None)
-        wave["confirmation"] = []
-        wave["status"] = "exploring"
+        saved.pop("active_probe", None)
+        saved["confirmation"] = []
+        saved["status"] = "exploring"
+
     wave["config"] = config
-    _write(path, wave)
-    baseline_fit = double_gaussian_parent(up, starts)
+    fit_options = dict(starts=search.starts, fitter=search.fitter, budget_ms=search.fit_budget_ms)
+    baseline_fit = double_gaussian_parent(up, **fit_options)
 
     def measure_node(equation, cohort, parents=()):
         model, fit, text = (
@@ -231,7 +245,7 @@ async def execute(
             else (baseline_fit.model, baseline_fit.solve, BASE)
         )
         result = measure(model, fit, cohort, max_iter)
-        if complexity_score:
+        if search.complexity_score:
             cost = complexity(text, result["parameters"])
             result.update(
                 complexity=cost, paper_score=result["score"], score=MSE_SCALE * result["mse"] + PENALTY * cost
@@ -261,7 +275,7 @@ async def execute(
     def solver(equation, parents):
         def fit(cohort, max_iter):
             warm = warm_start(equation, [parent_link(p) for p in parents], cohort, max_iter)
-            return solve(equation, cohort, max_iter, starts=starts, warm=warm)
+            return solve(equation, cohort, max_iter, warm=warm, **fit_options)
 
         return fit
 
@@ -274,6 +288,21 @@ async def execute(
     def _reference_fit(node, _equation):
         candidate = references[node]
         return ParentFit(node, candidate.model, candidate.estimator, solver(candidate, tuple(lineage[node])))
+
+    for row in seed_ideas:
+        node = row["node"]
+        candidate = compile_equation(row)
+        if candidate.key in seen or candidate.text.strip() in exact:
+            raise ValueError(f"Duplicate seed equation: {node}")
+        seen.add(candidate.key)
+        exact.add(candidate.text.strip())
+        recorded = wave.setdefault("seed_metrics", {})
+        if not resume:
+            recorded[node] = measure_node(candidate, explore)
+        adopt(node, candidate, recorded[node], ())
+    if resume:
+        replay(wave)
+    _write(path, wave)
 
     def evaluate(proposal, event, step, *, replaces=None, turn=0):
         """Compile, dedupe and fit one proposal; return None if it was fitted, else (reason, detail)."""
@@ -362,7 +391,7 @@ async def execute(
         wave["graph"].append({**record, "introduced_at": step + 1})
         return equations
 
-    for step in range(len(wave["episodes"]), batches * waves):
+    for step in range(len(wave["episodes"]), wave["planned_batches"]):
         choice = next_choice(step)
         if choice is None:
             break
@@ -375,12 +404,12 @@ async def execute(
             if discovery
             else idea_prompt(idea, parents, nodes, references, k)
         ) + tool_note(patience)
-        wave_number = step // batches
+        wave_number = step // search.batches
         event = {
             **choice,
             "mode": choice["mode"] if discovery else route_mode(idea, parents),
             "wave": wave_number + 1,
-            "image_seed": seed + wave_number,
+            "image_seed": search.seed + wave_number,
             "prompt": prompt,
             "candidates": [],
         }
@@ -394,7 +423,9 @@ async def execute(
         _write(path, wave)
         batch = None
         try:
-            batch = prepare_images(up, *explore, seed=event["image_seed"], parents=fitted, max_iter=max_iter)
+            batch = prepare_images(
+                up, *explore, seed=event["image_seed"], parents=fitted or (baseline_fit,), max_iter=max_iter
+            )
             event.update(cells=list(batch.cells), images=batch.count)
         except ValueError as exc:
             event["error"] = str(exc)
@@ -483,18 +514,19 @@ async def execute(
 
 
 class _Live:
-    def __init__(self, client):
+    def __init__(self, client, model):
         self.client = client
+        self.options = dict(model=model, effort="low" if model == MUSE_MODEL else "none", temperature=0.5)
 
     async def submit(self, batch, prompt):
-        return await batch.submit(self.client, prompt, effort="none", temperature=0.5)
+        return await self.retry(batch, prompt, ())
 
     async def retry(self, batch, prompt, history):
-        return await batch.submit(self.client, prompt, effort="none", temperature=0.5, history=history)
+        return await batch.submit(self.client, prompt, **self.options, history=history)
 
 
 def run(args):
-    """Load the pinned recording and run one explicitly bounded, free-model wave."""
+    """Load the pinned recording and run an explicitly bounded search."""
     output = Path(args.output)
     if args.resume:
         if not (output / "manifest.json").is_file() or not (output / "wave.json").is_file():
@@ -509,95 +541,114 @@ def run(args):
         _run(args, output)
 
 
+def settings(args, saved=None):
+    """Resolve provider defaults once. Restarts use the manifest's complete source snapshot."""
+    from edgar_study.frontier.audit import seeds
+
+    previous = saved or {}
+    provider = getattr(args, "provider", previous.get("provider", "go"))
+    muse = provider == "muse"
+    defaults = asdict(Search(fitter="symbfitrs" if muse else "lm-bounded"))
+    options = {key: getattr(args, key, previous.get(key, value)) for key, value in defaults.items()}
+    if hasattr(args, "fit_budget_ms") and options["fitter"] != "symbfitrs":
+        raise SystemExit("--fit-budget-ms requires symbfitrs.")
+    try:
+        Search(**options)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    options.update(provider=provider, model=MUSE_MODEL if muse else MODEL)
+    options["finalize"] = getattr(args, "finalize", previous.get("finalize", False))
+    for key in ("graph", "seed_ideas"):
+        rows = previous.get(key)
+        if path := getattr(args, key, None):
+            rows = json.loads((path / "wave.json" if path.is_dir() else path).read_text())
+            if key == "seed_ideas" and isinstance(rows, dict):
+                rows = list(seeds(rows))
+            if not isinstance(rows, list) or not rows:
+                raise SystemExit(f"Expected a nonempty {key} list.")
+        if rows:
+            options[key] = rows
+    if saved is not None and options != previous:
+        raise SystemExit("Resume requires the same run options.")
+    return options
+
+
 def _run(args, output):
-    if min(args.waves, args.batches, args.k, args.starts) < 1 or args.seed < 0 or args.patience < 0:
-        raise SystemExit("Use positive waves, batches, K and starts, and a nonnegative seed and patience.")
-    ideas = None
-    if args.graph is not None:
-        ideas = tuple(
-            Idea(
-                node=row["node"],
-                branch=row["branch"],
-                mechanism=row["mechanism"],
-                text=row["text"],
-                routes=tuple(tuple(route) for route in row.get("routes", ())),
-                lane=row.get("lane", "frontier"),
-                label=row.get("label", ""),
-            )
-            for row in json.loads(args.graph.read_text())
-        )
+    manifest_path = output / "manifest.json"
+    previous = json.loads(manifest_path.read_text()) if args.resume else {}
+    if previous.get("fitter") == "symbfitrs" and "fit_protocol" not in previous:
+        raise SystemExit("Legacy symbfitrs used different bounds. Start a new run with --seed-ideas instead.")
+    split = (
+        "dataset_sha256",
+        "discovery_partition_seed",
+        "exploration_cells",
+        "confirmation_cells",
+        "idea_source",
+        "fit_protocol",
+    )
+    saved = {key: v for key, v in previous.items() if key not in split}
+    if previous and "fit_protocol" not in previous:
+        saved.update(provider="go", fitter="lm-bounded", fit_budget_ms=5.0)
+        saved.setdefault("complexity_score", False)
+        if previous.get("idea_source") == "catalog":
+            saved["graph"] = json.loads((output / "wave.json").read_text())["idea_catalog"]
+            saved["new_probability"] = 0.8
+    options = settings(args, saved if args.resume else None)
+    provider, model = options["provider"], options["model"]
+    ideas = tuple(map(_idea, options["graph"])) if "graph" in options else None
     if ideas is not None:
         validate_graph(ideas)
-    if not 0 <= args.new_probability <= 1:
-        raise SystemExit("--new-probability must be between zero and one.")
-    if args.temperature is not None and not args.temperature > 0:
-        raise SystemExit("--temperature must be positive.")
-    if args.rank_bias is not None and (args.temperature is not None or not args.rank_bias >= 0):
-        raise SystemExit("--rank-bias must be zero or more and cannot be combined with --temperature.")
-    entry = fetch_models(load_key()).get(MODEL)
-    if not entry or not is_free(entry) or "image/png" not in entry["modalities"]["input"]:
-        raise SystemExit(f"{MODEL} is not confirmed free with PNG support.")
     up = import_upstream(args.upstream.resolve())
-    fitting.install(up["hypothesis_engine"], "lm-bounded")
     response, angles, sha = load_dataset(args.dataset, up["utils"].extract_stimulus_related_response)
     x, y, groups, indices = prepare(response, angles, "strict-holdout-v1")
     explore, confirm = discovery_partition(groups)
     manifest = {
         "dataset_sha256": sha,
-        "model": MODEL,
-        "seed": args.seed,
+        **options,
+        "idea_source": "catalog" if ideas else "generated",
+        "fit_protocol": "warm_multistart_v3" if options["fitter"] == "lm-bounded" else "train_only_v4",
         "discovery_partition_seed": DISCOVERY_PARTITION_SEED,
         "exploration_cells": indices["eligible_cell_ids"][explore].tolist(),
         "confirmation_cells": indices["eligible_cell_ids"][confirm].tolist(),
-        "batches": args.batches,
-        "k": args.k,
-        "starts": args.starts,
-        "patience": args.patience,
-        "temperature": args.temperature,
-        "rank_bias": args.rank_bias,
-        "waves": args.waves,
-        "finalize": args.finalize,
-        "idea_source": "generated" if ideas is None else "catalog",
-        "new_probability": args.new_probability if ideas is None else None,
     }
-    manifest_path = output / "manifest.json"
-    if args.complexity_score:
-        manifest["complexity_score"] = True
-    if args.resume:
-        if json.loads(manifest_path.read_text()) != manifest:
-            raise SystemExit("Resume requires the same dataset, split, and run options.")
-    else:
+    if args.resume and any(
+        previous.get(k) != manifest[k] for k in split if k != "fit_protocol" or k in previous
+    ):
+        raise SystemExit("Resume requires the same dataset, split, and run options.")
+    entry = fetch_models(load_key(provider), provider).get(model)
+    if (
+        not entry
+        or provider == "go"
+        and (not is_free(entry) or "image/png" not in entry["modalities"]["input"])
+    ):
+        raise SystemExit(f"{model} unavailable or missing required Go free/PNG support.")
+    if not args.resume:
         _write(manifest_path, manifest)
 
     def cohort(rows):
         return x[rows], y[rows]
 
     async def wave():
-        go = GoClient(output, Ledger(output / "spend.jsonl"), output.name, [MODEL], max_tokens=8192)
+        client = ChatClient(
+            output, Ledger(output / "spend.jsonl"), output.name, [model], provider=provider, max_tokens=8192
+        )
         try:
-            final = (cohort(groups["selection"]), cohort(groups["locked_test"])) if args.finalize else None
+            final = (
+                (cohort(groups["selection"]), cohort(groups["locked_test"])) if options["finalize"] else None
+            )
             return await execute(
                 up,
-                _Live(go),
+                _Live(client, model),
                 cohort(explore),
                 cohort(confirm),
                 output,
-                batches=args.batches,
-                k=args.k,
-                seed=args.seed,
                 final=final,
-                waves=args.waves,
                 ideas=ideas,
-                new_probability=args.new_probability,
-                starts=args.starts,
-                patience=args.patience,
-                temperature=args.temperature,
-                rank_bias=args.rank_bias,
-                complexity_score=args.complexity_score,
                 resume=args.resume,
+                **{k: v for k, v in options.items() if k not in ("provider", "model", "finalize", "graph")},
             )
         finally:
-            await go.close()
+            await client.close()
 
     result = asyncio.run(wave())
     print(f"{result['status']}: {output / 'wave.json'}")

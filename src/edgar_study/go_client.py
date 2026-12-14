@@ -1,4 +1,4 @@
-"""Minimal OpenCode Go chat-completions client with a spend ledger and a paid-model guard."""
+"""Shared chat-completions transport with a spend ledger and model allowlist."""
 
 import asyncio
 import base64
@@ -15,6 +15,8 @@ import httpx
 from edgar_study.upstream import code_key
 
 BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+MUSE_URL = "https://api.meta.ai/v1"
+ENDPOINTS = {"go": BASE_URL, "muse": MUSE_URL}
 USER_AGENT = "edgar-deepseek/0.1"
 SPEND_CAP_USD = 9.50
 STORED_KEY_VARIABLE = "opencode_key"
@@ -27,7 +29,18 @@ class BudgetExhausted(RuntimeError):
     pass
 
 
-def load_key():
+def load_key(provider="go"):
+    if provider == "muse":
+        from dotenv import dotenv_values
+
+        if path := os.getenv("MUSE_API_KEY_FILE"):
+            return Path(path).read_text().strip()
+        key = os.getenv("MUSE_API_KEY")
+        if not key and (dotenv := os.getenv("MUSE_DOTENV")):
+            key = dotenv_values(dotenv).get("MUSE_API_KEY")
+        if not key:
+            raise RuntimeError("Set MUSE_API_KEY_FILE, MUSE_API_KEY or MUSE_DOTENV.")
+        return key
     path = os.environ.get("OPENCODE_API_KEY_FILE")
     if path:
         return Path(path).read_text().strip()
@@ -41,9 +54,11 @@ def headers(key):
     return {"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
 
 
-def fetch_models(key):
-    """The Go model list, keyed by model ID."""
-    listing = httpx.get(f"{BASE_URL}/models", headers=headers(key), timeout=30).json()
+def fetch_models(key, provider="go"):
+    """The provider's model list, keyed by model ID."""
+    listing = (
+        httpx.get(f"{ENDPOINTS[provider]}/models", headers=headers(key), timeout=30).raise_for_status().json()
+    )
     return {entry["id"]: entry for entry in listing["data"]}
 
 
@@ -79,7 +94,7 @@ class Ledger:
             stream.write(json.dumps({"usd": usd, "time": time.time(), **meta}) + "\n")
 
 
-class GoClient:
+class ChatClient:
     retry_delay_s = 5.0
 
     def __init__(
@@ -87,26 +102,28 @@ class GoClient:
         run_dir,
         ledger,
         session_id,
-        free_models,
+        allowed_models,
         allow_paid=False,
         max_concurrency=16,
         max_tokens=32_000,
         timeout_s=600,
+        *,
+        provider="go",
     ):
-        self.calls_path = Path(run_dir) / "api_calls.jsonl"
+        self.calls_path = Path(run_dir) / ("muse_calls.jsonl" if provider == "muse" else "api_calls.jsonl")
         self.calls_path.parent.mkdir(parents=True, exist_ok=True)
         self.ledger = ledger
         self.session_id = session_id
-        self.free_models = set(free_models)
+        self.allowed_models = set(allowed_models)
         self.allow_paid = allow_paid
         self.semaphore = asyncio.Semaphore(max_concurrency)
         self.queued = 0
         self.blocked_s = 0.0
         self.max_tokens = max_tokens
         self._http = httpx.AsyncClient(
-            base_url=BASE_URL,
+            base_url=ENDPOINTS[provider],
             timeout=timeout_s,
-            headers={**headers(load_key()), "x-opencode-session": session_id},
+            headers={**headers(load_key(provider)), "x-opencode-session": session_id},
         )
 
     async def chat(
@@ -122,7 +139,7 @@ class GoClient:
         **meta,
     ):
         """Return the reply text, or None on failure (upstream scores None as a failed program)."""
-        if model not in self.free_models and not self.allow_paid:
+        if model not in self.allowed_models and not self.allow_paid:
             raise BudgetExhausted(f"{model} is not a free model; pass --allow-paid to use it.")
         self.ledger.check()
         attachments = tuple(images)
@@ -220,3 +237,8 @@ class GoClient:
 
     async def close(self):
         await self._http.aclose()
+
+
+class GoClient(ChatClient):
+    def __init__(self, run_dir, ledger, session_id, free_models, *args, **kwargs):
+        super().__init__(run_dir, ledger, session_id, free_models, *args, **kwargs)

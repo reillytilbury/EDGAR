@@ -8,14 +8,19 @@ import numpy as np
 
 from edgar_study.frontier.images import ParentFit
 from edgar_study.frontier.protocol import STARTS, predict, solve_model, split_trials
-from edgar_study.frontier.seed import BASELINE_ID
+from edgar_study.frontier.seed import BASE, BASELINE_ID
 
 
-def double_gaussian_parent(up, starts=STARTS):
+def double_gaussian_parent(up, starts=STARTS, **options):
     """The starting equation, fitted under the same protocol as every candidate."""
     seeds = up["seed_programs"]
     model, estimator = seeds.neuron_model_2_jax, seeds.parameter_estimator_2
-    return ParentFit(BASELINE_ID, model, estimator, partial(solve_model, model, estimator, starts=starts))
+    return ParentFit(
+        BASELINE_ID,
+        model,
+        estimator,
+        partial(solve_model, model, estimator, starts=starts, equation=BASE, **options),
+    )
 
 
 def measure(model, solve, cohort, max_iter):

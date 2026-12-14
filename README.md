@@ -30,6 +30,26 @@ uv run edgar rescore --run results/runs/<run-id> --dataset $DATA
 
 `run` searches the discovery cells; `rescore` picks a winner on the selection cells and scores it on the locked test cells. Add `--iterations 2 --islands 4 --cell-fraction 0.25` for a 30-minute run. Paid models need `--allow-paid`; spend stops at $9.50.
 
+## Frontier search
+
+`frontier` defaults to Go (HY4 Flash Free, bounded LM). `--provider muse` selects
+Muse Ember 1.1 and symbfitrs (5 ms per neuron per start). Set `MUSE_API_KEY_FILE`,
+`MUSE_API_KEY` or `MUSE_DOTENV` for Muse. Both providers accept `--fitter adam`,
+`--fitter symbfitrs` or `--fitter lm-bounded`.
+
+```bash
+uv run edgar frontier --dataset "$DATA" --output results/runs/fresh --provider muse --complexity-score
+uv run edgar frontier --dataset "$DATA" --output results/runs/inherited --provider muse --complexity-score --seed-ideas results/runs/fresh
+uv run edgar frontier --dataset "$DATA" --output results/runs/inherited --resume
+```
+
+The default is six batches of four proposals. `--seed-ideas` snapshots the previous
+Pareto equations (or an exported JSON list) and refits them as independent roots
+before batch one. Resume restores that snapshot and the original settings. Use the
+seed option with older experimental symbfitrs runs: their fitting bounds differed.
+`--complexity-score` keeps the best reference by 10 × held-out MSE + 0.01 × complexity.
+`--rank-bias` also changes the mode mix; omit it for the original sampling policy.
+
 ## Develop
 
 ```bash

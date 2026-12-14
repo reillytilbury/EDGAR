@@ -58,3 +58,13 @@ def test_seed_export_uses_only_current_front_and_fresh_ids():
     assert row["node"] == "seed-P1" and row["text"] == "B"
     assert row["equation"] == "a*cos(theta*2)" and row["initial"] == {"a": 2}
     assert not row.get("routes") and "metrics" not in row
+
+
+def test_refitted_seed_sets_the_front_before_any_new_probe():
+    wave = _wave()
+    root = dict(node="root", text="Offset", equation="a+theta", initial={"a": 1})
+    wave.update(
+        graph=[root], config={"seed_ideas": [root]}, seed_metrics={"root": {"score": 0.5, "mse": 0.5}}
+    )
+    assert audit(wave)["modes"]["single_idea"]["front"] == 0
+    assert [row["equation"] for row in seeds(wave)] == ["a+theta"]

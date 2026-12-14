@@ -206,42 +206,56 @@ def main():
     run.set_defaults(func=lambda args: _load("engine", "run")(args))
 
     frontier = commands.add_parser(
-        "frontier", parents=[dataset, upstream], help="Run a score-blind HY4 wave."
+        "frontier",
+        parents=[dataset, upstream],
+        argument_default=argparse.SUPPRESS,
+        help="Explore equations with HY4 or Muse Ember.",
     )
     frontier.add_argument("--output", type=Path, required=True)
     frontier.add_argument(
-        "--resume", action="store_true", help="Continue a checkpoint using the original options."
+        "--resume", action="store_true", default=False, help="Restore options and seeds from the run."
     )
-    frontier.add_argument("--seed", type=int, default=0)
-    frontier.add_argument("--batches", type=int, default=6)
-    frontier.add_argument("--waves", type=int, default=1)
-    frontier.add_argument("--graph", type=Path, help="Use a fixed catalog instead of HY4-generated ideas.")
-    frontier.add_argument("--k", type=int, default=4, help="Maximum equations per generated probe.")
     frontier.add_argument(
-        "--new-probability", type=float, default=0.8, help="Chance of a new idea vs. a revisit."
+        "--provider", choices=("go", "muse"), help="Go (HY4 Free, bounded LM) or Muse (Ember 1.1, symbfitrs)."
     )
+    frontier.add_argument(
+        "--fitter",
+        choices=("lm-bounded", "adam", "symbfitrs"),
+        help="Override the provider's default fitter.",
+    )
+    frontier.add_argument(
+        "--fit-budget-ms", type=float, help="symbfitrs milliseconds per neuron per start (5)."
+    )
+    frontier.add_argument("--seed", type=int, help="Scheduler seed (0).")
+    frontier.add_argument("--batches", type=int, help="Batches per wave (6).")
+    frontier.add_argument("--waves", type=int, help="Number of waves (1).")
+    source = frontier.add_mutually_exclusive_group()
+    source.add_argument("--graph", type=Path, help="Use a fixed idea catalog.")
+    source.add_argument(
+        "--seed-ideas",
+        type=Path,
+        help="Refit roots from a previous run directory, wave.json or exported seed list.",
+    )
+    frontier.add_argument("--k", type=int, help="Maximum equations per generated probe (4).")
+    frontier.add_argument("--new-probability", type=float, help="Chance of a new idea vs. a revisit (0.8).")
     frontier.add_argument(
         "--starts",
         type=int,
-        default=5,
-        help="Starts per fit: the model's own, seeded jitters, and a warm start from the parent.",
+        help="Starts per fit (5): own, seeded jitters, and a warm start from the parent.",
     )
     frontier.add_argument(
         "--patience",
         type=int,
-        default=3,
-        help="Follow-up turns per batch for the model to check equations and replace ones that fail.",
+        help="Follow-up turns per batch to check equations and replace failures (3).",
     )
     frontier.add_argument(
         "--temperature",
         type=float,
-        default=None,
         help="Weight parents and revisits by exp(-(score - lowest) / T); the model never sees scores.",
     )
     frontier.add_argument(
         "--rank-bias",
         type=float,
-        default=None,
         help="Weight every node choice by 1 / (1 + B * rank / worst rank), best score first; the worst node is"
         " 1 / (1 + B) as likely as the best. Not with --temperature.",
     )

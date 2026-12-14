@@ -109,6 +109,33 @@ def test_client_ledger_and_tier_mapping(tmp_path):
     asyncio.run(check_client(tmp_path))
 
 
+def test_muse_image_retry_uses_the_configured_endpoint_and_model(tmp_path, monkeypatch):
+    from edgar_study.frontier.runner import _Live
+    from edgar_study.go_client import MUSE_URL, ChatClient
+
+    monkeypatch.delenv("MUSE_API_KEY_FILE", raising=False)
+    monkeypatch.setenv("MUSE_API_KEY", "fake")
+    bodies = []
+
+    async def submit():
+        client = ChatClient(
+            tmp_path, Ledger(tmp_path / "spend.jsonl"), "test", ["muse-ember-1.1"], provider="muse"
+        )
+        assert str(client._http.base_url).rstrip("/") == MUSE_URL
+        assert client._http.headers["authorization"] == "Bearer fake"
+        await client.close()
+        client._http = httpx.AsyncClient(base_url=MUSE_URL, transport=fake_transport([ok("answer")], bodies))
+        batch = FrontierImages((), (), (b"png",))
+        result = await _Live(client, "muse-ember-1.1").retry(batch, "question", [("first", "again")])
+        await client.close()
+        return result
+
+    assert asyncio.run(submit()) == "answer"
+    assert bodies[0]["model"] == "muse-ember-1.1" and bodies[0]["reasoning_effort"] == "low"
+    assert bodies[0]["messages"][0]["content"][1]["type"] == "image_url"
+    assert bodies[0]["messages"][-1]["content"] == "again"
+
+
 def test_sends_eighty_images_with_one_prompt_in_order(tmp_path, monkeypatch):
     monkeypatch.delenv("OPENCODE_API_KEY_FILE", raising=False)
     monkeypatch.setenv("OPENCODE_API_KEY", "test-key")

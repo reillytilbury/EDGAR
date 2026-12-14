@@ -32,11 +32,11 @@ FEATURES = ("selectivity", "width", "second lobe", "noise", "difficulty")
 
 
 def collect(runs):
-    return list(
-        fitted_rows(
-            event for run in runs for event in json.loads((run / "wave.json").read_text())["episodes"]
-        )
-    )
+    rows = {}
+    for run in runs:
+        for row in fitted_rows(json.loads((run / "wave.json").read_text())):
+            rows.setdefault(row["equation"], row)
+    return list(rows.values())
 
 
 def neuron_features(x, y, fit_params, model):
