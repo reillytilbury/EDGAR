@@ -90,11 +90,11 @@ background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:1
 #caption{display:block;padding:8px 0;overflow-wrap:anywhere}
 .cards button{padding:12px;text-align:left;overflow-wrap:anywhere;color:var(--fg)}
 .cards small{display:block;margin-top:6px}.cards button:is(:hover,.current){border-color:var(--active)}
-.cards button[aria-pressed=true],.fit.active{background:var(--route-node);outline:2px solid var(--active)}
+.cards button[aria-pressed=true]{background:var(--route-node);outline:2px solid var(--active)}
 .browser .inspector{position:sticky;top:8px;flex:1 1 290px;max-height:80dvh}
 @media(max-width:900px){.browser .inspector{order:-1;flex-basis:100%;max-height:40dvh}}
 input[type=search]{font:inherit;max-width:100%;padding:6px;background:var(--panel);color:var(--fg);border:1px solid var(--line)}
-.fit{padding:8px;margin:6px 0;border-radius:4px;border-top:1px solid var(--grid)}.fit.dim{opacity:.3}
+.fit{padding:8px;margin:6px 0;border-radius:4px;border-top:1px solid var(--grid)}
 .fit small{margin-left:12px}.fit strong{font-variant-numeric:tabular-nums}
 .fit canvas,#diff canvas:not([hidden]){display:block;width:100%;height:125px}.neurons{display:flex;color:var(--muted)}
 .shape svg{display:block;width:100%;max-height:145px;color:var(--accent-2)}
@@ -1055,10 +1055,7 @@ function update() {
   const aIndex = pair[0]?.value ? +pair[0].value : -1;
   const bIndex = pair[1]?.value ? +pair[1].value : -1;
   rows.forEach((row, i) => {
-    const active = selected && keys[i] === selected;
     row.hidden = hidden.has(keys[i]) || (diff && i !== aIndex && i !== bIndex);
-    row.classList.toggle('active', !!active);
-    row.classList.toggle('dim', !!selected && keys.includes(selected) && !active);
   });
   const item = grid.rows[keys.indexOf(selected)];
   const formula = document.querySelector('#formula');

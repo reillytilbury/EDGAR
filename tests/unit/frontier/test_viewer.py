@@ -40,6 +40,14 @@ def test_charts_grid_defaults_to_one_a_row_and_one_b_row():
     assert "Click a Pareto point to make it A" in page
 
 
+def test_charts_rows_are_not_highlighted_on_click():
+    from edgar_study.frontier.viewer import render_charts
+
+    page = render_charts(_chart_wave(), _chart_grid())
+    assert "classList.toggle('active'" not in page
+    assert "classList.toggle('dim'" not in page
+
+
 def test_pareto_equations_share_one_idea_and_keep_their_chart_ranks():
     from edgar_study.frontier.viewer import render_charts
 
