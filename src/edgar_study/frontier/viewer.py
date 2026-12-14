@@ -436,6 +436,13 @@ document.addEventListener('click', event => {
     inspect(button.dataset.jump);
     $('.inspector:not([hidden])').scrollTop = 0;
     $(cardsMode ? '.cards button[aria-pressed=true]' : '.vertex.chosen').focus();
+    if (button.dataset.rank) {
+      const fit = $(`.inspector:not([hidden]) details[data-rank="${button.dataset.rank}"]`);
+      if (fit) {
+        fit.open = true;
+        fit.scrollIntoView({block:'nearest'});
+      }
+    }
   }
   if (event.target.closest('[data-reset]')) {
     positions.clear();
@@ -619,7 +626,7 @@ def _overview(nodes, parents, best, current, frontier, positions, families, hues
         else:
             label += " · Root"
         if key in frontier:
-            label += " · Pareto"
+            label += " · Pareto " + ", ".join(frontier[key])
         style = f' style="--family:hsl({hues[family]} 63% 68%)"'
         vertices.append(
             f'<circle class="{classes}" data-vertex="{escape(key)}" cx="{x}" cy="{y}" '
@@ -666,7 +673,7 @@ def _browser(nodes, counts, best, current, frontier, graph):
             )
         cards.append(
             f'<button data-card="{escape(key)}" data-family="{escape(families[key])}" class="{"current" if key == current else ""}" hidden>'
-            f"<strong>{escape(_label(nodes[key]))}</strong>{' · Pareto' if key in frontier else ''}"
+            f"<strong>{escape(_label(nodes[key]))}</strong>{' · ' + ', '.join(frontier[key]) if key in frontier else ''}"
             f"<small>{escape(key)} · {counts[key]} equations</small>"
             f"<small>{_metrics_line(best.get(key))}</small></button>"
         )
@@ -679,7 +686,7 @@ def _browser(nodes, counts, best, current, frontier, graph):
     controls = (
         '<div class="bar"><input type="search" id="ideas" aria-label="Find ideas" placeholder="Search ideas or IDs">'
         f'<select id="family" aria-label="Founding idea"><option value="">All families</option>{options}</select>'
-        f'<strong class="key">● {len(frontier)} Pareto</strong><button id="view">Browse cards</button>'
+        '<button id="view">Browse cards</button>'
         '<button data-zoom="2" aria-label="Zoom in">+</button><button data-zoom=".5" aria-label="Zoom out">−</button>'
         '<button id="back">‹ Previous ideas</button><span id="range" aria-live="polite"></span>'
         '<button id="more">More ideas ›</button>'
@@ -720,6 +727,8 @@ def _graph(nodes, counts, best, current, frontier):
         )
         count = counts[node]
         summary = f"{count} equation{'s' if count != 1 else ''}"
+        if node in frontier:
+            summary += " · Pareto " + ", ".join(frontier[node])
         metrics = _metrics_line(best.get(node))
         cards.append(
             f'<g class="node{" current" if node == current else ""}{" pareto" if node in frontier else ""}" data-node="{escape(node)}" '
@@ -776,7 +785,7 @@ def _metrics_detail(metrics):
     return ""
 
 
-def _inspector(node, idea, probes, reference, baseline_metrics, links=""):
+def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links=""):
     seed = idea.get("equation") if node == BASELINE_ID else None
     cards = (
         [
@@ -813,8 +822,11 @@ def _inspector(node, idea, probes, reference, baseline_metrics, links=""):
             reason = {"duplicate": "duplicate", "fit_failed": "fit failed"}.get(candidate.get("status"), "")
             score = _score_label(candidate.get("metrics"), reason)
             error = candidate.get("error")
+            rank = ranks.get((batch, i))
+            if rank:
+                label = f'<strong class="key">{rank} · MSE {candidate["metrics"]["mse"]:.4f}</strong>'
             equations.append(
-                f'<details data-equation-id="{batch}-{i}"><summary>{label} · {score}</summary>'
+                f'<details data-equation-id="{batch}-{i}" data-rank="{rank or ""}"><summary>{label} · {score}</summary>'
                 f"<code>{escape(equation)}</code>{_metrics_detail(candidate.get('metrics'))}"
                 + (f"<p>{escape(error)}</p>" if error else "")
                 + "</details>"
@@ -842,15 +854,16 @@ def _inspector(node, idea, probes, reference, baseline_metrics, links=""):
     )
 
 
-def _nav(active, theme="dark"):
+def _nav(active, theme="dark", step=None):
     """The tab bar shared by the frontier and charts pages, with the theme switch."""
     links = (("frontier", "/", "Frontier"), ("charts", "/charts", "Charts"))
+    suffix = "" if step is None else f"?step={int(step)}"
     other = "light" if theme == "dark" else "dark"
     toggle_label = "Light mode" if theme == "dark" else "Dark mode"
     return (
         '<nav class="tabs" aria-label="Views">'
         + "".join(
-            f'<a class="{"active" if key == active else ""}" href="{href}">{label}</a>'
+            f'<a class="{"active" if key == active else ""}" href="{href}{suffix}">{label}</a>'
             for key, href, label in links
         )
         + f'<button type="button" data-theme-toggle="{other}">{toggle_label}</button></nav>'
@@ -860,8 +873,8 @@ def _nav(active, theme="dark"):
 def _complexity_rows(wave):
     """Every distinct fitted equation in a wave with its complexity and held-out MSE."""
     rows, seen = [], set()
-    for event in wave.get("episodes", []):
-        for candidate in event.get("candidates", []):
+    for batch, event in enumerate(wave.get("episodes", []), 1):
+        for i, candidate in enumerate(event.get("candidates", []), 1):
             if candidate.get("status") != "fitted":
                 continue
             proposal = candidate.get("proposal") or {}
@@ -877,9 +890,18 @@ def _complexity_rows(wave):
                     "parameters": len(initial),
                     "complexity": complexity(text, len(initial)),
                     "node": event.get("node"),
+                    "probe": (batch, i),
                 }
             )
     return rows
+
+
+def _pareto_summary(front):
+    count = len(front)
+    ideas = len({row["node"] for row in front if row["node"] is not None})
+    return (
+        f"● {count} Pareto equation{'s' if count != 1 else ''} across {ideas} idea{'s' if ideas != 1 else ''}"
+    )
 
 
 def _pareto_figure(wave, charts=None, theme="dark"):
@@ -962,6 +984,7 @@ def _pareto_figure(wave, charts=None, theme="dark"):
             )
     return {
         "title": f"MSE from {floor:.3f} to {cap:.2f}, perfect at the top",
+        "summary": _pareto_summary(front),
         "range": [cap, floor],
         "references": references,
         "colors": colors,
@@ -1177,9 +1200,14 @@ def _grid_figure(charts):
     )
 
 
-def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark"):
+def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark", step=None):
     """Render a standalone comparison with one shared copy of the observed trials."""
+    if step is not None:
+        episodes = wave.get("episodes", [])
+        step = min(len(episodes), max(step, 0))
+        wave = wave | {"episodes": episodes[:step]}
     figure = _pareto_figure(wave, charts, theme)
+    summary = figure["summary"] + (f" · Batch {step}" if step is not None else "")
     charts = _matched_grid(figure, charts)
     controls = "".join(
         f'<label style="color:{figure["colors"][name]}"><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
@@ -1194,7 +1222,8 @@ def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark"):
         "#pareto{width:100%;height:350px;fill:var(--muted);font-size:11px}"
         "#pareto [role=button],.fit{cursor:pointer}"
         "#pareto :is(.highlight,[role=button]:hover){stroke:var(--active);stroke-width:6px}"
-        f'</style></head><body class="{theme}"><main><h1>Knowledge frontier</h1>{_nav("charts", theme)}'
+        f'</style></head><body class="{theme}"><main><h1>Knowledge frontier</h1>{_nav("charts", theme, step)}'
+        f'<strong class="key">{summary}</strong>'
         f'<section class="chart"><h2>Held-out {figure["title"]}</h2><div class="bar">{controls}</div>'
         '<svg id="pareto" aria-label="Pareto frontier"></svg>'
         f"<small>Complexity X.YYY = parameters . extra structure · {figure['traces'][0]['name']}</small></section>"
@@ -1275,15 +1304,26 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     if nodes:
         shortlist = wave.get("shortlist", {}) if final else {}
         front = pareto_front(_complexity_rows({"episodes": episodes}))
-        frontier = {row["node"] for row in front} & nodes.keys()
+        frontier = defaultdict(list)
+        ranks = {}
+        buttons = []
+        for i, row in enumerate(front, 1):
+            key = row["node"]
+            rank = ranks[row["probe"]] = f"P{i}"
+            frontier[key].append(rank)
+            if large and key in nodes:
+                buttons.append(
+                    f'<button data-jump="{escape(key)}" data-rank="{rank}" '
+                    f'title="{escape(_label(nodes[key]))} · MSE {row["mse"]:.4f}">{rank}</button>'
+                )
+        if front or large:
+            content += f'<div class="bar"><strong class="key">{_pareto_summary(front)}</strong>{"".join(buttons)}</div>'
         links = {}
         if large:
             controls, graph, links = _browser(nodes, counts, best, current, frontier, graph)
             content += controls
         else:
             graph = _graph(nodes, counts, best, current, frontier)
-            if frontier:
-                content += f'<strong class="key">● {len(frontier)} Pareto</strong>'
         inspectors = "".join(
             _inspector(
                 node,
@@ -1291,6 +1331,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
                 probes[node],
                 shortlist.get(node),
                 wave.get("baseline_exploration"),
+                ranks,
                 links.get(node, ""),
             )
             for node, idea in nodes.items()
@@ -1316,7 +1357,7 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     note = f'<p role="note">{escape(replay_note)}</p>' if replay_note else ""
     main = (
         f'<main data-live="{str(live).lower()}" data-snapshot="{escape(snapshot)}" data-layout="{escape(layout)}">'
-        f"<h1>Knowledge frontier</h1>{_nav('frontier', theme)}"
+        f"<h1>Knowledge frontier</h1>{_nav('frontier', theme, None if live else index)}"
         f"{note}{bar}</div>{content}</main>"
     )
     if fragment:
@@ -1380,7 +1421,9 @@ def serve(args):
                         charts = json.loads(charts_path.read_text())
                     except (OSError, ValueError):
                         charts = None
-                content = render_charts(wave, charts, snapshot=snapshot, layout=layout, theme=theme).encode()
+                content = render_charts(
+                    wave, charts, snapshot=snapshot, layout=layout, theme=theme, step=step
+                ).encode()
             else:
                 content = render(
                     wave, step, fragment="fragment" in query, snapshot=snapshot, layout=layout, theme=theme

@@ -1,6 +1,26 @@
 from edgar_study.frontier.viewer import render
 
 
+def test_pareto_equations_share_one_idea_and_keep_their_chart_ranks():
+    from edgar_study.frontier.viewer import render_charts
+
+    wave = _chart_wave()
+    wave["graph"] = [{"node": "idea-1", "text": "Kernel", "routes": []}]
+    summary = "2 Pareto equations across 1 idea"
+    assert summary in render_charts(wave)
+    assert summary in render(wave)
+    wave["graph"].extend({"node": str(i), "text": str(i), "routes": []} for i in range(20))
+    page = render(wave)
+    assert summary in page
+    assert page.count('class="vertex pareto') == 1
+    assert "P1 · MSE 2.8000" in page and "P2 · MSE 2.5000" in page
+    assert "P1, P2" in page
+    assert summary not in render(wave, 0)
+    assert 'href="/charts?step=0"' in render(wave, 0)
+    replay = render_charts(wave, step=0)
+    assert summary not in replay and 'href="/?step=0"' in replay
+
+
 def test_replay_keeps_the_family_map_and_positions_from_the_first_batch():
     import re
 
