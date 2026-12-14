@@ -767,6 +767,8 @@ def _mode(event):
 def _score_label(metrics, reason=""):
     score = (metrics or {}).get("score")
     if isinstance(score, (float, int)):
+        if "paper_score" in metrics:
+            return f"Complexity score: {score:.6g} · C {metrics['complexity']:.3f} · Paper score: {metrics['paper_score']:.6g}"
         return f'<span title="Penalized exploration fit score; lower is better">Fit score: {score:.6g}</span>'
     return f"No fit score ({escape(reason)})" if reason else "No fit score"
 

@@ -15,6 +15,7 @@ import numpy as np
 from edgar_study import fitting
 from edgar_study.datasets import DISCOVERY_PARTITION_SEED, discovery_partition, load_dataset, prepare
 from edgar_study.frontier.agent import FRESH, PATIENCE, check_proposal, check_report, converse
+from edgar_study.frontier.complexity import complexity
 from edgar_study.frontier.fits import double_gaussian_parent, measure
 from edgar_study.frontier.grammar import InvalidEquation, compile_equation
 from edgar_study.frontier.ideas import (
@@ -33,7 +34,7 @@ from edgar_study.frontier.replies import InvalidReply, decode, decode_json, equa
 from edgar_study.frontier.seed import BASE, BASE_NAMES, BASE_PROBES, BASELINE_ID, baseline_node
 from edgar_study.frontier.warm import Parent, declared_probes, warm_start
 from edgar_study.go_client import GoClient, Ledger, fetch_models, is_free, load_key
-from edgar_study.upstream import import_upstream
+from edgar_study.upstream import MSE_SCALE, PENALTY, import_upstream
 
 MODEL = "hy4-flash-free"
 log = logging.getLogger(__name__)
@@ -65,6 +66,7 @@ async def execute(
     patience=PATIENCE,
     temperature=None,
     rank_bias=None,
+    complexity_score=False,
 ):
     """Explore rolling waves, then confirm a frozen shortlist; optionally select and test once.
 
@@ -127,6 +129,8 @@ async def execute(
         config["temperature"] = temperature
     if rank_bias is not None:
         config["rank_bias"] = rank_bias
+    if complexity_score:
+        config["complexity_score"] = True
     explored: dict[str, Any] = {}
     fitted_parents: dict[tuple, tuple] = {}
 
@@ -156,8 +160,10 @@ async def execute(
         del equations[:-8]
 
     def adopt(node, candidate, result, parents):
-        """Make a fitted equation the idea's reference: its first, or with a temperature its best."""
-        if node in references and (not guided or result["score"] >= metrics[node]["score"]):
+        """Use the first fit by default and the best fit when ranking equations."""
+        if node in references and (
+            not (guided or complexity_score) or result["score"] >= metrics[node]["score"]
+        ):
             return
         references[node], metrics[node], lineage[node] = candidate, result, parents
 
@@ -217,8 +223,23 @@ async def execute(
     wave["config"] = config
     _write(path, wave)
     baseline_fit = double_gaussian_parent(up, starts)
+
+    def measure_node(equation, cohort, parents=()):
+        model, fit, text = (
+            (equation.model, solver(equation, tuple(parents)), equation.text)
+            if equation is not None
+            else (baseline_fit.model, baseline_fit.solve, BASE)
+        )
+        result = measure(model, fit, cohort, max_iter)
+        if complexity_score:
+            cost = complexity(text, result["parameters"])
+            result.update(
+                complexity=cost, paper_score=result["score"], score=MSE_SCALE * result["mse"] + PENALTY * cost
+            )
+        return result
+
     if "baseline_exploration" not in wave:
-        wave["baseline_exploration"] = measure(baseline_fit.model, baseline_fit.solve, explore, max_iter)
+        wave["baseline_exploration"] = measure_node(None, explore)
     explored.update(wave["baseline_exploration"])
 
     def parent_params(node, cohort, max_iter):
@@ -253,9 +274,6 @@ async def execute(
     def _reference_fit(node, _equation):
         candidate = references[node]
         return ParentFit(node, candidate.model, candidate.estimator, solver(candidate, tuple(lineage[node])))
-
-    def measure_node(equation, cohort, parents):
-        return measure(equation.model, solver(equation, tuple(parents)), cohort, max_iter)
 
     def evaluate(proposal, event, step, *, replaces=None, turn=0):
         """Compile, dedupe and fit one proposal; return None if it was fitted, else (reason, detail)."""
@@ -406,7 +424,7 @@ async def execute(
         wave["status"] = "no_fitted_equations"
         _write(path, wave)
         return json.loads(path.read_text())
-    baseline = measure(baseline_fit.model, baseline_fit.solve, confirm, max_iter)
+    baseline = measure_node(None, confirm)
     wave["confirmation_baseline"] = baseline
     measured = {}
     for node, eq in references.items():
@@ -446,7 +464,7 @@ async def execute(
         wave["selection"] = {"status": "started"}
         _write(path, wave)
         selection, locked = final
-        scores = {"double_gaussian": measure(baseline_fit.model, baseline_fit.solve, selection, max_iter)}
+        scores = {BASELINE_ID: measure_node(None, selection)}
         for node in sorted(n for n in supported if supported_claim(n)):
             try:
                 scores[node] = measure_node(references[node], selection, lineage[node])
@@ -455,7 +473,7 @@ async def execute(
         winner = min(scores, key=lambda name: (scores[name]["score"], name))
         wave["selection"] = {"metrics": scores, "winner": winner}
         _write(path, wave)
-        locked_baseline = measure(baseline_fit.model, baseline_fit.solve, locked, max_iter)
+        locked_baseline = measure_node(None, locked)
         wave["locked"] = {"double_gaussian": locked_baseline}
         if winner != "double_gaussian":
             wave["locked"][winner] = measure_node(references[winner], locked, lineage[winner])
@@ -543,6 +561,8 @@ def _run(args, output):
         "new_probability": args.new_probability if ideas is None else None,
     }
     manifest_path = output / "manifest.json"
+    if args.complexity_score:
+        manifest["complexity_score"] = True
     if args.resume:
         if json.loads(manifest_path.read_text()) != manifest:
             raise SystemExit("Resume requires the same dataset, split, and run options.")
@@ -573,6 +593,7 @@ def _run(args, output):
                 patience=args.patience,
                 temperature=args.temperature,
                 rank_bias=args.rank_bias,
+                complexity_score=args.complexity_score,
                 resume=args.resume,
             )
         finally:

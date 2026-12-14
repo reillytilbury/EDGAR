@@ -245,6 +245,11 @@ def main():
         help="Weight every node choice by 1 / (1 + B * rank / worst rank), best score first; the worst node is"
         " 1 / (1 + B) as likely as the best. Not with --temperature.",
     )
+    frontier.add_argument(
+        "--complexity-score",
+        action="store_true",
+        help="Keep each idea's best fit by 10 × held-out MSE + 0.01 × complexity instead of penalizing only parameter count.",
+    )
     frontier.add_argument("--finalize", action="store_true", help="Use selection and locked-test cells once.")
     frontier.set_defaults(func=lambda args: _load("frontier.runner", "run")(args))
 

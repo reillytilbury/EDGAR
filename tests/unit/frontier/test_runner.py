@@ -174,16 +174,22 @@ def test_offline_wave_writes_audit_and_never_exposes_scores(tmp_path):
         )
 
     with pytest.raises(InterruptedError):
-        run()
+        run(complexity_score=True)
     partial = json.loads((tmp_path / "wave.json").read_text())
     assert len(partial["episodes"]) == 2 and partial["active_probe"]["batch"] == 3
-    result = run(resume=True)
+    with pytest.raises(ValueError, match="configuration"):
+        run(resume=True)
+    result = run(resume=True, complexity_score=True)
+    for fit in (result["baseline_exploration"], result["episodes"][0]["candidates"][0]["metrics"]):
+        assert fit["parameters"] < fit["complexity"] < fit["parameters"] + 1
+        assert fit["score"] == pytest.approx(10 * fit["mse"] + 0.01 * fit["complexity"])
+        assert fit["paper_score"] == pytest.approx(10 * fit["mse"] + 0.01 * fit["parameters"])
     assert result["episodes"][:2] == partial["episodes"]
     assert retry_inputs == [(40, seen[2][1], reply(1), result["episodes"][2]["turns"][0]["instruction"])]
     assert "b + a*cos(1*theta)" in retry_inputs[0][3]
     assert "score" not in retry_inputs[0][3].lower()
     assert [row["status"] for row in result["episodes"][2]["candidates"]] == ["duplicate", "fitted"]
-    assert run(resume=True) == result
+    assert run(resume=True, complexity_score=True) == result
     assert [n for n, _ in seen] == [20, 20, 40]
     assert any("Use one circular harmonic." in prompt for _, prompt in seen)
     assert all("score" not in prompt.lower() for _, prompt in seen)
