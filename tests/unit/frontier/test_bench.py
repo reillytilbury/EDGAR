@@ -121,3 +121,11 @@ def test_results_are_saved_per_cohort_and_the_report_names_every_fitter(tmp_path
     assert "| fast | 3.0 | 1 of 2 |" in table
     assert "| slow | 7.0 | 0 of 2 |" in table
     assert "G5 ⊂ W6" in table
+
+
+def test_the_symbfitrs_warm_fitter_never_leaves_a_child_worse_than_its_parent():
+    fixture = bench.load_fixture().subset(["G5", "W6", "S7", "SW8"])
+    result = bench.evaluate(fixture, bench.FITTERS["symbfitrs-warm"], _cohort())
+    errors = {k: np.asarray(v) for k, v in result["training"].items()}
+
+    assert [row["violated"] for row in bench.violations(fixture.edges, errors)] == [0, 0, 0, 0]
