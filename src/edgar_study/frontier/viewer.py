@@ -258,7 +258,7 @@ async function preview(item) {
   host.dataset.fit = fit;
   host.textContent = 'Loading curve…';
   try {
-    const response = await fetch('/curve?fit='+fit);
+    const response = await fetch(($('main').dataset.base || '') + '/curve?fit='+fit);
     if (!response.ok) throw Error();
     const {label,y} = await response.json();
     if (host.dataset.fit !== fit) return;
@@ -532,7 +532,7 @@ async function refresh(step) {
   params.set('theme',document.body.className);
   if (step === null && current.dataset.live === 'true') params.set('since',current.dataset.snapshot);
   try {
-    const response = await fetch('/?' + params, {cache:'no-store', signal:controller.signal});
+    const response = await fetch((current.dataset.base || '') + '/?' + params, {cache:'no-store', signal:controller.signal});
     if (!response.ok) throw Error();
     if (response.status !== 204) {
       const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
@@ -928,9 +928,9 @@ def _inspector(node, idea, probes, reference, baseline_metrics, ranks, links="")
     )
 
 
-def _nav(active, theme="dark", step=None):
+def _nav(active, theme="dark", step=None, base=""):
     """The tab bar shared by the frontier and charts pages, with the theme switch."""
-    links = (("frontier", "/", "Frontier"), ("charts", "/charts", "Charts"))
+    links = (("frontier", f"{base}/", "Frontier"), ("charts", f"{base}/charts", "Charts"))
     suffix = "" if step is None else f"?step={int(step)}"
     other = "light" if theme == "dark" else "dark"
     toggle_label = "Light mode" if theme == "dark" else "Dark mode"
@@ -1312,7 +1312,7 @@ def _grid_figure(charts):
     )
 
 
-def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark", step=None):
+def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark", step=None, base=""):
     """Render a standalone comparison with one shared copy of the observed trials."""
     if step is not None:
         episodes = wave.get("episodes", [])
@@ -1334,7 +1334,7 @@ def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark", st
         "#pareto{width:100%;height:350px;fill:var(--muted);font-size:11px}"
         "#pareto [role=button],.fit{cursor:pointer}"
         "#pareto :is(.highlight,[role=button]:hover){stroke:var(--active);stroke-width:6px}"
-        f'</style></head><body class="{theme}"><main><h1>Knowledge frontier</h1>{_nav("charts", theme, step)}'
+        f'</style></head><body class="{theme}"><main><h1>Knowledge frontier</h1>{_nav("charts", theme, step, base)}'
         f'<strong class="key">{summary}</strong>'
         f'<section class="chart"><h2>Held-out {figure["title"]}</h2><div class="bar">{controls}</div>'
         '<svg id="pareto" aria-label="Pareto frontier"></svg>'
@@ -1345,7 +1345,99 @@ def render_charts(wave, charts=None, *, snapshot="", layout="", theme="dark", st
     )
 
 
-def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="dark"):
+def _combined_wave(waves):
+    """One synthetic wave whose fitted rows are every run's fitted equations, nodes kept distinct by run."""
+    episodes, seed_ideas, seed_metrics = [], [], {}
+    baseline = {}
+    for i, wave in enumerate(waves):
+        if not baseline and (wave.get("baseline_exploration") or {}).get("mse") is not None:
+            baseline = wave["baseline_exploration"]
+        for seed in wave.get("config", {}).get("seed_ideas", []):
+            node = f"{i}:{seed['node']}"
+            seed_ideas.append({**seed, "node": node})
+            if seed["node"] in wave.get("seed_metrics", {}):
+                seed_metrics[node] = wave["seed_metrics"][seed["node"]]
+        for event in wave.get("episodes", []):
+            episodes.append({**event, "node": f"{i}:{event.get('node', '')}"})
+    return {
+        "episodes": episodes,
+        "config": {"seed_ideas": seed_ideas},
+        "seed_metrics": seed_metrics,
+        "baseline_exploration": baseline,
+    }
+
+
+def render_pareto_all(waves, *, snapshot="", layout="", theme="dark"):
+    """Render only the combined Pareto chart for every run, with no neuron grid."""
+    figure = _pareto_figure(_combined_wave(waves), None, theme)
+    controls = "".join(
+        f'<label style="color:{figure["colors"][name]}"><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
+        for name, mse in figure["references"].items()
+    )
+    data = figure | {"grid": {"rows": []}}
+    payload = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
+    other = "light" if theme == "dark" else "dark"
+    toggle_label = "Light mode" if theme == "dark" else "Dark mode"
+    nav = (
+        '<nav class="tabs" aria-label="Views"><a href="/">All runs</a><a class="active" href="/all">View all</a>'
+        f'<button type="button" data-theme-toggle="{other}">{toggle_label}</button></nav>'
+    )
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>All runs · Pareto</title><style>"
+        f"{STYLE}"
+        "#pareto{width:100%;height:350px;fill:var(--muted);font-size:11px}"
+        "#pareto [role=button],.fit{cursor:pointer}"
+        "#pareto :is(.highlight,[role=button]:hover){stroke:var(--active);stroke-width:6px}"
+        f'</style></head><body class="{theme}"><main data-snapshot="{escape(snapshot)}" data-layout="{escape(layout)}">'
+        f"<h1>All runs</h1>{nav}"
+        f'<strong class="key">{figure["summary"]}</strong>'
+        f'<section class="chart"><h2>Held-out {figure["title"]}</h2><div class="bar">{controls}</div>'
+        '<svg id="pareto" aria-label="Pareto frontier"></svg>'
+        f"<small>Complexity X.YYY = parameters . extra structure · {figure['traces'][0]['name']}</small></section>"
+        '<div class="bar"><button id="clear">Clear</button><div id="formula" aria-live="polite"></div></div>'
+        f'</main><script type="application/json" id="data">{payload}</script>'
+        f"<script>{THEME_SCRIPT}{MATH_SCRIPT}{CHART_SCRIPT}</script></body></html>"
+    )
+
+
+def render_index(entries, *, theme="dark"):
+    """Render the landing page linking to each run's frontier page, with View all first."""
+    items = []
+    for entry in entries:
+        wave = entry.get("wave") or {}
+        rows = list(fitted_rows(wave))
+        front = pareto_front(rows)
+        best = min((row["mse"] for row in rows), default=None)
+        planned = wave.get("planned_batches", len(wave.get("episodes", [])))
+        stats = (
+            f"{escape(wave.get('status', 'waiting'))} · {len(wave.get('episodes', []))}/{planned} probes"
+            f" · {len(front)} Pareto equations"
+            + (f" · Best MSE {best:.4f}" if best is not None else " · No fitted equations yet")
+        )
+        items.append(
+            f'<li><a href="/{escape(entry["slug"], quote=True)}/">{escape(entry["label"])}</a> <small>{stats}</small></li>'
+        )
+    other = "light" if theme == "dark" else "dark"
+    toggle_label = "Light mode" if theme == "dark" else "Dark mode"
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>Frontier runs</title><style>"
+        f"{STYLE}"
+        ".view-all{display:inline-block;padding:8px 14px;border:1px solid var(--line);border-radius:6px;font-weight:650}"
+        ".runs{line-height:2}.runs small{color:var(--muted)}"
+        f'</style></head><body class="{theme}"><main><h1>Frontier runs</h1>'
+        '<nav class="tabs" aria-label="Views"><a class="active" href="/">All runs</a>'
+        f'<button type="button" data-theme-toggle="{other}">{toggle_label}</button></nav>'
+        '<p><a class="view-all" href="/all">View all</a></p>'
+        f'<ul class="runs">{"".join(items)}</ul></main>'
+        f"<script>{THEME_SCRIPT}</script></body></html>"
+    )
+
+
+def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="dark", base=""):
     """Render the latest state or replay a completed batch prefix."""
     total = len(wave.get("episodes", []))
     index = total if step is None else min(max(0, step), total)
@@ -1469,8 +1561,9 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     replay_note = wave.get("replay_note")
     note = f'<p role="note">{escape(replay_note)}</p>' if replay_note else ""
     main = (
-        f'<main data-live="{str(live).lower()}" data-snapshot="{escape(snapshot)}" data-layout="{escape(layout)}">'
-        f"<h1>Knowledge frontier</h1>{_nav('frontier', theme, None if live else index)}"
+        f'<main data-live="{str(live).lower()}" data-snapshot="{escape(snapshot)}" data-layout="{escape(layout)}"'
+        f' data-base="{escape(base, quote=True)}">'
+        f"<h1>Knowledge frontier</h1>{_nav('frontier', theme, None if live else index, base)}"
         f"{note}{bar}</div>{content}</main>"
     )
     if fragment:
@@ -1483,10 +1576,43 @@ def render(wave, step=None, *, fragment=False, snapshot="", layout="", theme="da
     )
 
 
+def _wave_path(run):
+    return run if run.suffix == ".json" else run / "wave.json"
+
+
 def serve(args):
-    """Bind to loopback and serve only the chosen wave, even before it exists."""
-    path = args.run if args.run.suffix == ".json" else args.run / "wave.json"
-    layout = sha256(os.fsencode(path.resolve())).hexdigest()[:16]
+    """Bind to loopback and serve the chosen wave, or a landing page for several waves."""
+    multi = bool(getattr(args, "runs", None))
+    if multi and getattr(args, "run", None):
+        raise SystemExit("Choose either --run or --runs.")
+    entries, taken = [], {"all", "charts"} if multi else set()
+    for run in list(args.runs) if multi else [args.run]:
+        wave_path = _wave_path(run)
+        label = wave_path.parent.name or wave_path.stem or "run"
+        slug = ""
+        if multi:
+            slug = "".join(c if c.isalnum() or c in "-_" else "-" for c in label).strip("-") or "run"
+            root, suffix = slug, 2
+            while slug in taken:
+                slug, suffix = f"{root}-{suffix}", suffix + 1
+            taken.add(slug)
+        entries.append(
+            {
+                "slug": slug,
+                "label": label,
+                "path": wave_path,
+                "layout": sha256(os.fsencode(wave_path.resolve())).hexdigest()[:16],
+            }
+        )
+    by_slug = {entry["slug"]: entry for entry in entries}
+    combined_layout = sha256(
+        "|".join(str(entry["path"].resolve()) for entry in entries).encode()
+    ).hexdigest()[:16]
+
+    def load(path):
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            return json.load(stream), f"{stat.st_ino}-{stat.st_mtime_ns}"
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, content, content_type, cache="no-store"):
@@ -1500,33 +1626,64 @@ def serve(args):
             self.end_headers()
             self.wfile.write(content)
 
+        def _load(self, entry):
+            try:
+                return load(entry["path"])
+            except FileNotFoundError:
+                return {}, "waiting"
+            except (OSError, ValueError):
+                self.send_error(503, "Wave snapshot unavailable")
+                return None
+
         def do_GET(self):
             url = urlsplit(self.path)
-            if url.path not in ("/", "/charts", "/curve"):
-                self.send_error(404)
-                return
             query = parse_qs(url.query)
             try:
                 step = int(query["step"][0]) if "step" in query else None
             except ValueError:
                 self.send_error(400, "Invalid batch number")
                 return
-            try:
-                with path.open("rb") as stream:
-                    stat = os.fstat(stream.fileno())
-                    snapshot = f"{stat.st_ino}-{stat.st_mtime_ns}"
-                    if "fragment" in query and step is None and query.get("since") == [snapshot]:
-                        self.send_response(204)
-                        self.end_headers()
-                        return
-                    wave = json.load(stream)
-            except FileNotFoundError:
-                wave, snapshot = {}, "waiting"
-            except (OSError, ValueError):
-                self.send_error(503, "Wave snapshot unavailable")
-                return
             theme = "light" if query.get("theme", ["dark"])[0] == "light" else "dark"
-            if url.path == "/curve":
+            segments = [part for part in url.path.split("/") if part]
+            if multi and not segments:
+                waves = []
+                for entry in entries:
+                    loaded = self._load(entry)
+                    if loaded is None:
+                        return
+                    waves.append(loaded[0])
+                content = render_index(
+                    [{**entry, "wave": wave} for entry, wave in zip(entries, waves, strict=True)], theme=theme
+                ).encode()
+                self._send(content, "text/html; charset=utf-8")
+                return
+            if multi and segments in (["all"], ["charts"]):
+                waves, snapshots = [], []
+                for entry in entries:
+                    loaded = self._load(entry)
+                    if loaded is None:
+                        return
+                    waves.append(loaded[0])
+                    snapshots.append(loaded[1])
+                content = render_pareto_all(
+                    waves, snapshot="|".join(snapshots), layout=combined_layout, theme=theme
+                ).encode()
+                self._send(content, "text/html; charset=utf-8")
+                return
+            if multi:
+                entry = by_slug.get(segments[0]) if segments else None
+                if entry is None:
+                    self.send_error(404)
+                    return
+                rest = segments[1:]
+            else:
+                entry, rest = entries[0], segments
+            loaded = self._load(entry)
+            if loaded is None:
+                return
+            wave, snapshot = loaded
+            base = f"/{entry['slug']}" if multi else ""
+            if rest == ["curve"]:
                 try:
                     result = curve(wave, query["fit"][0])
                 except (KeyError, IndexError, ValueError, TypeError, ArithmeticError):
@@ -1534,21 +1691,36 @@ def serve(args):
                     return
                 self._send(json.dumps(result).encode(), "application/json")
                 return
-            if url.path == "/charts":
+            if rest == ["charts"]:
                 charts = None
-                charts_path = getattr(args, "charts", None) or path.parent / "charts.json"
+                charts_path = (getattr(args, "charts", None) if not multi else None) or entry[
+                    "path"
+                ].parent / "charts.json"
                 if charts_path.is_file():
                     try:
                         charts = json.loads(charts_path.read_text())
                     except (OSError, ValueError):
                         charts = None
                 content = render_charts(
-                    wave, charts, snapshot=snapshot, layout=layout, theme=theme, step=step
+                    wave, charts, snapshot=snapshot, layout=entry["layout"], theme=theme, step=step, base=base
+                ).encode()
+            elif not rest:
+                if "fragment" in query and step is None and query.get("since") == [snapshot]:
+                    self.send_response(204)
+                    self.end_headers()
+                    return
+                content = render(
+                    wave,
+                    step,
+                    fragment="fragment" in query,
+                    snapshot=snapshot,
+                    layout=entry["layout"],
+                    theme=theme,
+                    base=base,
                 ).encode()
             else:
-                content = render(
-                    wave, step, fragment="fragment" in query, snapshot=snapshot, layout=layout, theme=theme
-                ).encode()
+                self.send_error(404)
+                return
             self._send(content, "text/html; charset=utf-8")
 
         def log_message(self, format, *args):

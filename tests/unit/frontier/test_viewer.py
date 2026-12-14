@@ -326,6 +326,46 @@ def test_growing_replay_shows_ideas_and_all_their_probes_only_when_available():
     assert 'marker-end="url(#arrow)"' in latest
 
 
+def test_landing_page_links_each_run_and_view_all_first():
+    from edgar_study.frontier.viewer import render_index
+
+    wave = _chart_wave()
+    page = render_index(
+        [
+            {"slug": "linear-100", "label": "linear-100", "wave": wave},
+            {"slug": "wide-b", "label": "wide-b", "wave": wave},
+        ]
+    )
+    assert page.index('href="/all"') < page.index('href="/linear-100/"')
+    assert 'href="/wide-b/"' in page
+    assert "Best MSE 2.5000" in page
+
+
+def test_view_all_pareto_combines_runs_without_neuron_grid():
+    from edgar_study.frontier.viewer import render_pareto_all
+
+    other = _chart_wave()
+    other["episodes"][0]["node"] = "idea-2"
+    other["episodes"][0]["candidates"] = [
+        {
+            "status": "fitted",
+            "proposal": {"equation": "b + a*sin(theta)", "initial": {"b": 1, "a": 1}},
+            "metrics": {"mse": 2.6, "parameters": 2, "score": 26.02},
+        }
+    ]
+    page = render_pareto_all([_chart_wave(), other])
+    assert "Neuron grid" not in page
+    assert "2 Pareto equations across 2 ideas" in page
+    assert 'href="/"' in page
+
+
+def test_run_render_uses_base_for_nav_and_fetches():
+    page = render(_chart_wave(), base="/linear-100")
+    assert 'data-base="/linear-100"' in page
+    assert 'href="/linear-100/charts"' in page
+    assert "dataset.base" in page
+
+
 def _chart_wave():
     return {
         "baseline_exploration": {"mse": 2.86, "score": 28.65, "parameters": 5},

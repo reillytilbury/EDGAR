@@ -52,6 +52,11 @@ before batch one. Resume restores that snapshot and the original settings. Use t
 seed option with older experimental symbfitrs runs: their fitting bounds differed.
 `--complexity-score` keeps the best reference by 10 × held-out MSE + 0.01 × complexity.
 `--rank-bias` also changes the mode mix; omit it for the original sampling policy.
+Serve several runs from one landing page (each run links to its frontier page; **View all** is the combined Pareto chart):
+
+```bash
+uv run edgar frontier-view --runs results/runs/linear-100 results/runs/<run> --port 8767
+```
 
 ## Develop
 
