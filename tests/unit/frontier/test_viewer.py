@@ -359,6 +359,14 @@ def test_view_all_pareto_combines_runs_without_neuron_grid():
     assert 'href="/"' in page
 
 
+def test_view_all_with_charts_uses_the_full_charts_layout():
+    from edgar_study.frontier.viewer import render_pareto_all
+
+    page = render_pareto_all([_chart_wave()], charts=_chart_grid())
+    assert "Neuron grid" in page
+    assert "EDGAR paper model 2.8381" in page
+
+
 def test_run_render_uses_base_for_nav_and_fetches():
     page = render(_chart_wave(), base="/linear-100")
     assert 'data-base="/linear-100"' in page

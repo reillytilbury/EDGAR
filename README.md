@@ -58,6 +58,10 @@ Serve several runs from one landing page (each run links to its frontier page; *
 uv run edgar frontier-view --runs results/runs/linear-100 results/runs/<run> --port 8767
 ```
 
+A `charts.json` beside a wave adds the neuron grid and EDGAR reference to its charts page;
+generate one with `scripts/pareto_grid.py --run <run> --output <dir>`, and pass a pooled
+`--charts` file to `--runs` for the same grid on **View all**.
+
 ## Develop
 
 ```bash

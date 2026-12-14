@@ -1367,8 +1367,10 @@ def _combined_wave(waves):
     }
 
 
-def render_pareto_all(waves, *, snapshot="", layout="", theme="dark"):
-    """Render only the combined Pareto chart for every run, with no neuron grid."""
+def render_pareto_all(waves, charts=None, *, snapshot="", layout="", theme="dark"):
+    """Render the combined Pareto chart for every run, with a neuron grid when charts are supplied."""
+    if charts is not None:
+        return render_charts(_combined_wave(waves), charts, snapshot=snapshot, layout=layout, theme=theme)
     figure = _pareto_figure(_combined_wave(waves), None, theme)
     controls = "".join(
         f'<label style="color:{figure["colors"][name]}"><input type="checkbox" checked data-baseline="{name}">{name} {mse:.4f}</label>'
@@ -1665,8 +1667,15 @@ def serve(args):
                         return
                     waves.append(loaded[0])
                     snapshots.append(loaded[1])
+                charts = None
+                charts_path = getattr(args, "charts", None)
+                if charts_path is not None and charts_path.is_file():
+                    try:
+                        charts = json.loads(charts_path.read_text())
+                    except (OSError, ValueError):
+                        charts = None
                 content = render_pareto_all(
-                    waves, snapshot="|".join(snapshots), layout=combined_layout, theme=theme
+                    waves, charts, snapshot="|".join(snapshots), layout=combined_layout, theme=theme
                 ).encode()
                 self._send(content, "text/html; charset=utf-8")
                 return

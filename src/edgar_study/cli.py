@@ -346,7 +346,11 @@ def main():
         help="Landing page for several run directories or wave.json files, each linked to its frontier page.",
     )
     viewer.add_argument("--port", type=int, default=8765)
-    viewer.add_argument("--charts", type=Path, help="Use a separately generated neuron grid (charts.json).")
+    viewer.add_argument(
+        "--charts",
+        type=Path,
+        help="Separately generated neuron grid (charts.json); with --runs it supplies the combined View-all grid.",
+    )
     viewer.set_defaults(func=lambda args: _load("frontier.viewer", "serve")(args))
 
     rescore = commands.add_parser(
