@@ -160,6 +160,16 @@ def test_first_generated_draw_is_always_new_and_new_probability_extremes_are_res
     assert {draw_generated(nodes, {}, {}, rng, 0, 1)["kind"] for _ in range(50)} == {"revisit"}
 
 
+def test_draw_generated_can_exclude_double_gaussian():
+    nodes = {"linear": Idea("linear", "linear", "linear", "Fit harmonics.", lane="root")}
+    for seed in range(20):
+        choice = draw_generated(
+            nodes, {"linear": None}, {}, np.random.default_rng(seed), 1, 1, include_baseline=False
+        )
+        assert "double_gaussian" not in choice["parents"]
+        assert "double_gaussian" not in choice.get("eligible_parents", [])
+
+
 def test_catalog_draw_returns_nothing_until_a_complete_route_is_fitted():
     ideas = (Idea("a", "p", "m", "t"), Idea("b", "p", "m2", "t", (("a",),), lane="frontier"))
     rng = np.random.default_rng(0)

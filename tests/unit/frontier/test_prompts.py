@@ -8,6 +8,7 @@ from edgar_study.frontier.prompts import (
     idea_prompt,
     tool_note,
 )
+from edgar_study.frontier.seed import LINEAR
 
 
 def test_revisit_prompt_lists_tried_equations_without_scores():
@@ -37,6 +38,22 @@ def _prompts():
         {"node": "new", "kind": "new", "mode": "single_idea", "parents": ["double_gaussian"]}, {}, {}, 4
     )
     return generated, idea_prompt(node, (), {}, {}, 4)
+
+
+def test_linear_spawn_prompt_hides_double_gaussian():
+    node = Idea(
+        "linear", "linear", "linear", "Fit one cosine and sine harmonic.", lane="root", label="Linear"
+    )
+    reference = grammar.compile_equation({"equation": LINEAR, "initial": {"b": 0.3, "a": 1, "c": 0}})
+    prompt = generated_prompt(
+        {"node": "new", "kind": "new", "mode": "single_idea", "parents": ["linear"]},
+        {"linear": node},
+        {"linear": reference},
+        4,
+        spawn="linear",
+    )
+    assert "double_gaussian" not in prompt and "a1*exp" not in prompt
+    assert "For linear use parent parameter names b, a, c" in prompt
 
 
 def test_both_prompts_ask_for_a_single_expression_and_a_complete_nesting_map():

@@ -426,6 +426,50 @@ def test_seed_refits_are_roots_and_replay_before_the_first_guided_draw(tmp_path)
         explore(tmp_path, resume=True, **{**options, "seed_ideas": [dict(seed, text="Changed")]})
 
 
+def test_linear_spawn_uses_only_linear_images_and_prompts(tmp_path):
+    up = import_upstream(ROOT)
+    x, y = cohort()
+    seen = []
+
+    class Stub:
+        async def submit(self, batch, prompt):
+            seen.append((batch.parent_ids, prompt))
+            return json.dumps(
+                {
+                    "idea": {
+                        "title": "Harmonic",
+                        "mechanism": "harmonic",
+                        "change": "Add a cosine harmonic.",
+                    },
+                    "equations": [{"equation": "b+a*cos(theta)", "initial": {"b": 2, "a": 1}}],
+                }
+            )
+
+        async def retry(self, batch, prompt, history):
+            return "[]"
+
+    options = dict(
+        batches=1, k=1, max_iter=0, fitter="symbfitrs", spawn="linear", patience=0, new_probability=1
+    )
+    result = asyncio.run(execute(up, Stub(), (x, y), (x, y), tmp_path, **options))
+    assert seen[0][0] == ("linear",)
+    assert all("double_gaussian" not in prompt and "b + a1*exp" not in prompt for _, prompt in seen)
+    assert result["config"]["spawn"] == "linear"
+    assert result["graph"][0]["node"] == "double_gaussian" and result["graph"][1]["node"] == "linear"
+    assert result["seed_metrics"]["linear"]["mse"] < 0.05
+    assert result["episodes"][0]["eligible_parents"] == ["linear"]
+    assert result["shortlist"]["linear"]["parents"] == []
+
+    class Fail:
+        async def submit(self, batch, prompt):
+            raise AssertionError("completed run called the proposer")
+
+        async def retry(self, batch, prompt, history):
+            raise AssertionError("completed run called the proposer")
+
+    assert asyncio.run(execute(up, Fail(), (x, y), (x, y), tmp_path, resume=True, **options)) == result
+
+
 def test_muse_defaults_resume_and_seed_snapshot(tmp_path):
     from edgar_study.frontier.runner import settings
 
@@ -439,9 +483,17 @@ def test_muse_defaults_resume_and_seed_snapshot(tmp_path):
     assert settings(SimpleNamespace(provider="muse"))["starts"] == 10
     assert settings(SimpleNamespace(fitter="symbfitrs"))["starts"] == 10
     assert settings(SimpleNamespace(provider="muse", fitter="lm-bounded"))["starts"] == 5
+    assert settings(SimpleNamespace())["spawn"] == "double-gaussian"
+    assert settings(SimpleNamespace(provider="muse", spawn="linear"))["spawn"] == "linear"
+    with pytest.raises(SystemExit, match="spawn"):
+        settings(SimpleNamespace(spawn="linear", seed_ideas=source))
+    with pytest.raises(SystemExit, match="spawn|same"):
+        settings(SimpleNamespace(spawn="linear"), options)
     assert options["seed_ideas"][0]["node"] == "seed-P1"
     source.unlink()
     assert settings(SimpleNamespace(), options) == options
+    legacy = {key: value for key, value in options.items() if key != "spawn"}
+    assert settings(SimpleNamespace(), legacy)["spawn"] == "double-gaussian"
     with pytest.raises(SystemExit, match="same"):
         settings(SimpleNamespace(starts=3), options)
     assert settings(SimpleNamespace())["fitter"] == "lm-bounded"

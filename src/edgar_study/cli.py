@@ -224,6 +224,11 @@ def main():
         help="Override the provider's default fitter.",
     )
     frontier.add_argument(
+        "--spawn",
+        choices=("double-gaussian", "linear"),
+        help="Generation spawn (double-gaussian): baseline, or linear cosine regression only from scratch.",
+    )
+    frontier.add_argument(
         "--fit-budget-ms", type=float, help="symbfitrs milliseconds per neuron per start (5)."
     )
     frontier.add_argument("--seed", type=int, help="Scheduler seed (0).")

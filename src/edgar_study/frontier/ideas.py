@@ -187,7 +187,9 @@ def draw(ideas, references, attempts, rng, depth=None, guide=None):
     }
 
 
-def draw_generated(nodes, references, history, rng, new_probability, step, guide=None):
+def draw_generated(
+    nodes, references, history, rng, new_probability, step, guide=None, *, include_baseline=True
+):
     """Draw a new route or revisit. Without a guide only proposal validity counts, never fit quality."""
     types = {"new": new_probability, "revisit": 1 - new_probability} if nodes else {"new": 1}
     kind, kind_p = _pick({key: value for key, value in types.items() if value}, rng)
@@ -202,7 +204,7 @@ def draw_generated(nodes, references, history, rng, new_probability, step, guide
         routes = [
             route
             for route in nodes[node].routes or ((),)
-            if all(parent == BASELINE_ID or parent in references for parent in route)
+            if all(parent in references or include_baseline and parent == BASELINE_ID for parent in route)
         ]
         parents, route_p = pick_route(routes, rng, guide)
         return {
@@ -214,10 +216,12 @@ def draw_generated(nodes, references, history, rng, new_probability, step, guide
             "node_probabilities": node_p,
             "route_probability": route_p,
         }
-    pool = [BASELINE_ID, *references]
+    pool = ([BASELINE_ID] if include_baseline else []) + list(references)
     weights = dict(GUIDED_MODES if guide else BLIND_MODES)
     if len(references) < 2:
         del weights["combination"]
+    if not pool:
+        weights = {"independent_root": 1.0}
     mode, mode_p = _pick(weights, rng)
     if mode == "combination":
         pool = list(references)

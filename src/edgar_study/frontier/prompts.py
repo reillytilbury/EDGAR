@@ -3,14 +3,14 @@
 import json
 
 from edgar_study.frontier import grammar
-from edgar_study.frontier.seed import BASE, BASELINE_ID
+from edgar_study.frontier.seed import BASE, BASELINE_ID, LINEAR_NAMES
 
 SINGLE_EXPRESSION = (
     "Each 'equation' is a single expression in theta: no assignments, statements, 'return' or line breaks."
 )
 
 
-def generated_prompt(choice, nodes, references, k, tried=()):
+def generated_prompt(choice, nodes, references, k, tried=(), spawn="double-gaussian"):
     selected = choice["node"]
     if choice["kind"] == "revisit":
         idea = nodes[selected]
@@ -26,7 +26,11 @@ def generated_prompt(choice, nodes, references, k, tried=()):
             "single_idea": "Invent one precise change to the selected parent equation.",
             "anomaly_detour": "Invent one precise change addressing a pattern in the residual plots.",
             "combination": "Invent one idea explicitly combining the selected parents' changes.",
-            "independent_root": "Invent one independent model family. The plotted baseline is only a reference.",
+            "independent_root": (
+                "Invent one independent model family. The plotted linear fit is only a reference."
+                if spawn == "linear"
+                else "Invent one independent model family. The plotted baseline is only a reference."
+            ),
         }[mode]
         known = [
             {"title": node.label, "mechanism": node.mechanism, "change": node.text}
@@ -44,10 +48,15 @@ def generated_prompt(choice, nodes, references, k, tried=()):
         )
     parents = [
         f"{name}: {BASE}"
-        if name == BASELINE_ID
+        if name == BASELINE_ID and spawn != "linear"
         else f"{name}: {nodes[name].label} — {nodes[name].text}. Equation: {references[name].text}"
         for name in choice["parents"]
     ]
+    baseline_rule = (
+        f"For linear use parent parameter names {', '.join(LINEAR_NAMES)}. "
+        if spawn == "linear"
+        else "For double_gaussian use parent parameter names m, b, a1, a2, s. "
+    )
     return (
         f"{task}\nSelected parents: {json.dumps(parents)}.\n"
         "Use theta in radians, periodic with period 2*pi. Use + - * / **, "
@@ -57,8 +66,7 @@ def generated_prompt(choice, nodes, references, k, tried=()):
         "Each equation object has 'equation', 'initial' (parameter names to numeric starts), and "
         "'parameters' (definitions). Optionally include 'nesting': parent ID to a map giving every parameter "
         "of the new equation as a parent parameter name, a number, or [parent parameter name, scale, shift], "
-        "so that the map turns the new equation back into the parent exactly. "
-        "For double_gaussian use parent parameter names m, b, a1, a2, s. Do not fit or rank."
+        f"so that the map turns the new equation back into the parent exactly. {baseline_rule}Do not fit or rank."
     )
 
 

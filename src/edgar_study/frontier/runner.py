@@ -31,7 +31,15 @@ from edgar_study.frontier.images import ParentFit, prepare_images
 from edgar_study.frontier.prompts import generated_prompt, idea_prompt, tool_note
 from edgar_study.frontier.protocol import STARTS, solve
 from edgar_study.frontier.replies import InvalidReply, decode, decode_json, equation_list
-from edgar_study.frontier.seed import BASE, BASE_NAMES, BASE_PROBES, BASELINE_ID, baseline_node
+from edgar_study.frontier.seed import (
+    BASE,
+    BASE_NAMES,
+    BASE_PROBES,
+    BASELINE_ID,
+    LINEAR_ID,
+    baseline_node,
+    linear_seed,
+)
 from edgar_study.frontier.warm import Parent, declared_probes, warm_start
 from edgar_study.go_client import ChatClient, Ledger, fetch_models, is_free, load_key
 from edgar_study.upstream import MSE_SCALE, PENALTY, import_upstream
@@ -68,6 +76,7 @@ class Search:
     complexity_score: bool = False
     fitter: str = "lm-bounded"
     fit_budget_ms: float = 5.0
+    spawn: str = "double-gaussian"
 
     def __post_init__(self):
         if min(self.batches, self.k, self.waves, self.starts) < 1 or min(self.seed, self.patience) < 0:
@@ -82,6 +91,8 @@ class Search:
             raise ValueError("Rank bias must be zero or more and cannot be combined with a temperature.")
         if self.fitter not in ("lm-bounded", "adam", "symbfitrs") or not 0 < self.fit_budget_ms < inf:
             raise ValueError("Choose a known fitter and positive fit budget.")
+        if self.spawn not in ("double-gaussian", "linear"):
+            raise ValueError("Spawn must be double-gaussian or linear.")
 
 
 def _write(path, data):
@@ -115,6 +126,12 @@ async def execute(
     """
     search = Search(**options)
     k, patience = search.k, search.patience
+    if search.spawn == "linear" and (ideas is not None or seed_ideas):
+        raise ValueError(
+            "--spawn linear is a from-scratch generated search; do not combine it with a catalog or seed ideas."
+        )
+    if search.spawn == "linear":
+        seed_ideas = (linear_seed(),)
     discovery = ideas is None
     if seed_ideas and not discovery:
         raise ValueError("Use either a catalog or generated search with seeds.")
@@ -160,7 +177,16 @@ async def execute(
                 scores[BASELINE_ID] = explored["score"]
             guide = Guide(scores, search.temperature, search.rank_bias)
         if discovery:
-            return draw_generated(nodes, references, history, rng, search.new_probability, step, guide)
+            return draw_generated(
+                nodes,
+                references,
+                history,
+                rng,
+                search.new_probability,
+                step,
+                guide,
+                include_baseline=search.spawn != "linear",
+            )
         return draw(ideas, references, attempts, rng, depth, guide)
 
     def track_proposals(event):
@@ -194,6 +220,8 @@ async def execute(
         previous = saved.get("config", config)
         if "seed" not in previous:
             previous = {**asdict(Search(seed=saved["seed"])), **previous}
+        if "spawn" not in previous:
+            previous["spawn"] = "double-gaussian"
         if previous != config:
             raise ValueError("Run checkpoint does not match this frontier configuration.")
         if not discovery and saved["idea_catalog"] != json.loads(json.dumps(wave["idea_catalog"])):
@@ -401,7 +429,7 @@ async def execute(
         attempts[node] += 1
         fitted = tuple(reference_fit(p) for p in parents)
         prompt = (
-            generated_prompt(choice, nodes, references, k, tried.get(node, ()))
+            generated_prompt(choice, nodes, references, k, tried.get(node, ()), spawn=search.spawn)
             if discovery
             else idea_prompt(idea, parents, nodes, references, k)
         ) + tool_note(patience)
@@ -424,8 +452,9 @@ async def execute(
         _write(path, wave)
         batch = None
         try:
+            fallback = reference_fit(LINEAR_ID) if search.spawn == "linear" else baseline_fit
             batch = prepare_images(
-                up, *explore, seed=event["image_seed"], parents=fitted or (baseline_fit,), max_iter=max_iter
+                up, *explore, seed=event["image_seed"], parents=fitted or (fallback,), max_iter=max_iter
             )
             event.update(cells=list(batch.cells), images=batch.count)
         except ValueError as exc:
@@ -546,7 +575,9 @@ def settings(args, saved=None):
     """Resolve provider defaults once. Restarts use the manifest's complete source snapshot."""
     from edgar_study.frontier.audit import seeds
 
-    previous = saved or {}
+    previous = dict(saved or {})
+    if saved is not None and previous and "spawn" not in previous:
+        previous["spawn"] = "double-gaussian"
     provider = getattr(args, "provider", previous.get("provider", "go"))
     muse = provider == "muse"
     fitter = getattr(
@@ -572,6 +603,10 @@ def settings(args, saved=None):
                 raise SystemExit(f"Expected a nonempty {key} list.")
         if rows:
             options[key] = rows
+    if options.get("spawn") == "linear" and ("graph" in options or "seed_ideas" in options):
+        raise SystemExit(
+            "--spawn linear is a from-scratch generated search; do not combine it with --graph or --seed-ideas."
+        )
     if saved is not None and options != previous:
         raise SystemExit("Resume requires the same run options.")
     return options
